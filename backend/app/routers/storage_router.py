@@ -13,6 +13,11 @@ from app.models.storage import (
     StorageRead,
 )
 from app.models.article import Article
+from app.services.storage_outbox import (
+    backlog_from_row,
+    get_outbox_dispatch_status,
+    outbox_backlog_statement,
+)
 from app.workers.storage_consumer import get_storage_consumer_status
 
 router = APIRouter(
@@ -49,9 +54,20 @@ async def _commit_storage(session: AsyncSession, storage: Storage) -> None:
 
 
 @router.get("/status")
-async def get_storage_status():
-    status = get_storage_consumer_status()
+async def get_storage_status(session: AsyncSession = Depends(get_session)):
+    """Zustand von RabbitMQ-Eingang (Consumer) und -Ausgang (Outbox)."""
+    inbound = get_storage_consumer_status()
+    outbound = get_outbox_dispatch_status()
+    try:
+        row = (await session.execute(outbox_backlog_statement())).one()
+        outbound.update(backlog_from_row(row))
+    except Exception:
+        outbound.update(pending_count=None, oldest_pending_at=None)
+    # Die flachen Felder bleiben für das bestehende Frontend erhalten.
+    status = dict(inbound)
     status["stale_after_seconds"] = int(os.getenv("STORAGE_STALE_AFTER_SECONDS", "3600"))
+    status["inbound"] = inbound
+    status["outbound"] = outbound
     return status
 
 

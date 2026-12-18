@@ -12,12 +12,35 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  rabbitmq:
+    # Nur lokal: eigener Broker für Entwicklung und Tests. Der Produktivbroker läuft extern.
+    # Das Image "-management" enthält die Management-Oberfläche bereits (http://localhost:15672),
+    # dafür ist kein zweiter Container nötig.
+    # Benutzer: mes / mes-dev (MES-Backend), erp / erp-dev (ERP: liest Lagerbewegungen aus "storage").
+    image: rabbitmq:3-management
+    # Fester Knotenname: RabbitMQ legt seine Daten pro Hostname ab; sonst wären sie nach
+    # einem Neuerstellen des Containers nicht mehr sichtbar.
+    hostname: mes-rabbitmq
+    ports:
+      - "5672:5672"    # AMQP für MES-Backend und ERP
+      - "15672:15672"  # Management-Oberfläche
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-mes.conf:ro
+      - ./deploy/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     environment:
       DATABASE_HOST_OVERRIDE: db
+      RABBITMQ_URL: amqp://mes:mes-dev@rabbitmq:5672/
+      RABBITMQ_STORAGE_INBOUND_QUEUE: storage.inbound
     env_file:
       - ./backend/.env
     volumes:
@@ -25,5 +48,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 volumes:
   postgres_data:
+  rabbitmq_data:

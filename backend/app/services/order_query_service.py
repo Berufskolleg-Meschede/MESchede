@@ -148,7 +148,9 @@ class OrderQueryService:
         return OrderPageView(
             orders=views, total=total, filtered_total=filtered_total, offset=offset, limit=limit,
             active=[item for item in all_views if item.run_id == snapshot.dispatch.active_run_id],
-            waiting=[item for item in all_views if item.run_phase == RunPhase.QUEUED],
+            # Eigene wartende Aufträge der Seite; die Position bleibt die der gemeinsamen Warteschlange.
+            waiting=[item for item in all_views
+                     if item.run_phase == RunPhase.QUEUED and item.order_type == kind.value],
             reviews=[item for item in all_views if item.review_required], summary=total_summary,
             dispatch=DispatchView(blocked=bool(reason or snapshot.dispatch.active_run_id), reason=reason,
                                   active_run_id=snapshot.dispatch.active_run_id, worker_running=worker_running),
