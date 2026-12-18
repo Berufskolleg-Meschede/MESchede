@@ -78,6 +78,39 @@ class RabbitMQClient:
             mandatory=True,
         )
 
+    def publish_storage_snapshot(
+        self,
+        product_id: int,
+        quantity: int,
+        message_id: str,
+        occurred_at: datetime,
+    ) -> None:
+        """Veröffentlicht den Lagerbestand eines Produkts (Snapshot) und wartet auf die Broker-Bestätigung.
+
+        Das Format entspricht dem ``snapshot`` der Eingangsqueue: ``quantity`` statt ``quantity_delta``.
+        """
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+        payload = {
+            "event_type": "snapshot",
+            "event_id": message_id,
+            "product_id": product_id,
+            "quantity": quantity,
+            "occurred_at": occurred_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self._connect()
+        self._channel.basic_publish(
+            exchange="",
+            routing_key=self.queue_name,
+            body=json.dumps(payload),
+            properties=pika.BasicProperties(
+                delivery_mode=2,
+                message_id=message_id,
+                content_type="application/json",
+            ),
+            mandatory=True,
+        )
+
     def close(self) -> None:
         """Close the connection explicitly."""
         if self._connection and self._connection.is_open:

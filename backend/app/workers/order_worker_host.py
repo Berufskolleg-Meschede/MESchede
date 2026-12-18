@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 
 from opcua import ua
@@ -40,6 +41,9 @@ class OrderWorkerHost:
         self.last_error: str | None = None
         self.recovering = True
         self._next_storage_outbox_attempt = 0.0
+        # Optionaler Rückruf, sobald die PLC (wieder) lesbar ist; z. B. für den Lager-Snapshot.
+        self.on_plc_online: Callable[[], None] | None = None
+        self._plc_online = False
 
     @property
     def running(self) -> bool:
@@ -111,6 +115,7 @@ class OrderWorkerHost:
                 self.phase = "observing_plc"
                 try:
                     observations = await self._observe()
+                    self._notify_plc_state(len(observations) == len(OrderType))
                     if self.recovering:
                         await self._recover(observations)
                         self.recovering = False
@@ -128,6 +133,15 @@ class OrderWorkerHost:
                 await self.gateway.close()
             finally:
                 await self.leadership.close()
+
+    def _notify_plc_state(self, online: bool) -> None:
+        """Meldet den Übergang auf lesbar (auch der erste Erfolg nach dem Start) genau einmal."""
+        if online and not self._plc_online and self.on_plc_online is not None:
+            try:
+                self.on_plc_online()
+            except Exception:
+                logger.exception("Der Rückruf bei lesbarer PLC ist fehlgeschlagen.")
+        self._plc_online = online
 
     async def _observe(self) -> dict:
         """Aktualisiert Quellen unabhängig und erhält deren letzten Erfolgszeitpunkt bei Fehlern."""
