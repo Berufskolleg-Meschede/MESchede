@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Engine, String, and_, case, cast, func, or_, text
+from sqlalchemy import Engine, String, and_, case, cast, delete, func, or_, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
@@ -73,7 +73,7 @@ class OrderRepository:
                 )
 
     def lock_state(self, session: Session) -> DispatchStateRecord:
-        """Serialisiert Annahme, Laufreservierung und Review in gleicher Lockreihenfolge."""
+        """Serialisiert Änderungen an der gemeinsamen Warteschlange."""
         state = session.exec(select(DispatchStateRecord).where(DispatchStateRecord.id == 1).with_for_update()).one()
         return state
 
@@ -123,6 +123,26 @@ class OrderRepository:
             if self.webhooks is not None:
                 self.webhooks.record_order_event(session, order, run, order.accepted_at)
             return StoredOrder(order, run, tuple(units))
+
+    def delete_queued(self, kind: OrderType, order_id: str, run_id: str) -> None:
+        """Löscht den ausgewählten wartenden Lauf atomar unter derselben Sperre wie Dispatch."""
+        with self.transaction() as session:
+            state = self.lock_state(session)
+            pair = session.exec(select(MesOrderRecord, OrderRunRecord).join(
+                OrderRunRecord, MesOrderRecord.id == OrderRunRecord.order_ref,
+            ).where(
+                MesOrderRecord.order_type == kind.value, MesOrderRecord.order_id == order_id,
+                OrderRunRecord.id == run_id,
+            )).first()
+            if pair is None:
+                raise LookupError("Der ausgewählte Auftrag ist nicht mehr vorhanden.")
+            order, run = pair
+            if run.phase != RunPhase.QUEUED.value or run.review_required or state.active_run_id == run.id:
+                raise OrderConflict("Nur wartende, noch nicht reservierte Aufträge können gelöscht werden.")
+
+            session.execute(delete(ProductUnitRecord).where(ProductUnitRecord.run_id == run.id))
+            session.execute(delete(OrderRunRecord).where(OrderRunRecord.id == run.id))
+            session.execute(delete(MesOrderRecord).where(MesOrderRecord.id == order.id))
 
     def suggest_identifiers(self, kind: OrderType) -> tuple[str, int | None]:
         """Liest unabhängige freie Vorschläge; die Annahmetransaktion reserviert später."""

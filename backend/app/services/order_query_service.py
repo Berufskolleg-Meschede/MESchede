@@ -156,6 +156,7 @@ class OrderQueryService:
                                   active_run_id=snapshot.dispatch.active_run_id, worker_running=worker_running),
             source=sources[kind], refresh_interval_s=self.settings.refresh_interval_s,
             stale_after_s=self.settings.stale_after_s,
+            queue_debug_delete_enabled=self.settings.queue_debug_delete_enabled,
         )
 
     def detail(self, kind: OrderType, order_id: str) -> OrderDetailView:

@@ -1,6 +1,8 @@
 """Echte HTTP-Verträge ohne Anlagenzugriff und ohne Projektkonfiguration."""
 
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -19,11 +21,12 @@ from tests.order_fakes import FakeLeadership,SimulatedGateway
 from tests.test_order_services import running_order
 
 
-def client_for(repository):
+def client_for(repository, *, queue_debug_delete_enabled=False):
     """Injiziert den echten Repository; GET und Reviews verbinden niemals zur PLC."""
     gateway = SimulatedGateway()
     seed_catalog(repository)
-    host = OrderWorkerHost(repository,gateway,OrderSettings(),FakeLeadership())
+    settings = OrderSettings(queue_debug_delete_enabled=queue_debug_delete_enabled)
+    host = OrderWorkerHost(repository,gateway,settings,FakeLeadership())
     host.task = MagicMock()
     host.task.done.return_value = False
     application = FastAPI()
@@ -104,3 +107,83 @@ def test_injected_app_lifespan_works_without_live_plc(order_repository,order_pay
         assert client.get('/orders/overview').json()['delivery']['pending'] == 1
     assert gateway.closed and not host.running
     assert gateway.events == []
+
+
+@pytest.mark.parametrize("kind", list(OrderType))
+def test_debug_delete_removes_only_the_selected_queued_order(order_repository, order_payload, kind):
+    payload = order_payload(order_id="Debug / Auftrag #1")
+    other_kind = OrderType.DELIVERY if kind == OrderType.PRODUCTION else OrderType.PRODUCTION
+    target = order_repository.admit(kind, payload)
+    other = order_repository.admit(other_kind, payload)
+    client, gateway = client_for(order_repository, queue_debug_delete_enabled=True)
+    collection = f"/{kind.value}order/"
+    endpoint = collection + quote(payload.order_id, safe="")
+    params = {"run_id": target.run.id}
+
+    assert client.get(collection).json()["queue_debug_delete_enabled"] is True
+    response = client.delete(endpoint, params=params)
+    assert response.status_code == 204 and response.content == b""
+    assert client.get(endpoint).status_code == 404
+    assert client.get(collection).json()["waiting"] == []
+    overview = client.get("/orders/overview").json()
+    assert [(order["run_id"], order["queue_position"]) for order in overview["waiting"]] == [(other.run.id, 1)]
+
+    recreated = order_repository.admit(kind, payload)
+    assert recreated.run.id != target.run.id
+    assert client.delete(endpoint, params=params).status_code == 404
+    assert client.get(endpoint).json()["run_id"] == recreated.run.id
+    assert gateway.reads == 0 and gateway.events == []
+
+
+def test_debug_delete_is_disabled_by_default(order_repository, order_payload):
+    target = order_repository.admit(OrderType.PRODUCTION, order_payload())
+    client, _ = client_for(order_repository)
+    assert client.get("/productionorder/").json()["queue_debug_delete_enabled"] is False
+    assert client.delete("/productionorder/test-1", params={"run_id": target.run.id}).status_code == 404
+    assert order_repository.queue_size(OrderType.PRODUCTION) == 1
+
+
+def test_debug_delete_and_dispatch_cannot_both_claim_the_same_run(order_repository, order_payload):
+    target = order_repository.admit(OrderType.PRODUCTION, order_payload())
+    client, gateway = client_for(order_repository, queue_debug_delete_enabled=True)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        reservation = executor.submit(order_repository.reserve_next)
+        deletion = executor.submit(client.delete, "/productionorder/test-1", params={"run_id": target.run.id})
+        reserved, response = reservation.result(), deletion.result()
+
+    snapshot = order_repository.snapshot()
+    if reserved is None:
+        assert response.status_code == 204 and snapshot.orders == ()
+    else:
+        assert response.status_code == 409
+        assert snapshot.dispatch.active_run_id == target.run.id
+        assert snapshot.orders[0].run.phase == "preparing"
+        assert len(snapshot.orders[0].units) == 2
+    assert gateway.events == []
+
+
+def test_debug_delete_rejects_a_reserved_run(order_repository, order_payload):
+    target = order_repository.admit(OrderType.DELIVERY, order_payload())
+    order_repository.reserve_next()
+    client, _ = client_for(order_repository, queue_debug_delete_enabled=True)
+    assert client.delete("/deliveryorder/test-1", params={"run_id": target.run.id}).status_code == 409
+    assert order_repository.snapshot().dispatch.active_run_id == target.run.id
+
+
+def test_retry_cannot_recreate_a_concurrently_deleted_order_without_validation(
+    order_repository, order_payload, monkeypatch,
+):
+    payload = order_payload()
+    order_repository.admit(OrderType.PRODUCTION, payload)
+    client, _ = client_for(order_repository, queue_debug_delete_enabled=True)
+    detail = order_repository.order_detail
+
+    def lookup_before_deletion(kind, order_id):
+        stored, source = detail(kind, order_id)
+        order_repository.delete_queued(kind, order_id, stored.run.id)
+        return stored, source
+
+    monkeypatch.setattr(order_repository, "order_detail", lookup_before_deletion)
+    response = client.post("/productionorder/", json=payload.model_dump(mode="json"))
+    assert response.status_code == 409
+    assert order_repository.queue_size(OrderType.PRODUCTION) == 0

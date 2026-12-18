@@ -33,6 +33,13 @@ export function OrdersSection({ type, title }: { type: OrderType; title: string 
     setOffset(0)
     reload()
   }, [reload])
+  const onDeleted = (order: OrderRunView) => {
+    setAccepted(current => current?.run_id === order.run_id ? null : current)
+    if (data?.orders.some(item => item.run_id === order.run_id) && data.orders.length === 1 && offset > 0) {
+      setOffset(offset - data.limit)
+    }
+    reload()
+  }
   const runs = data ? [...new Map([...data.active, ...data.reviews.filter(order => order.order_type === type)].map(order => [order.run_id, order])).values()] : []
 
   return (
@@ -56,7 +63,8 @@ export function OrdersSection({ type, title }: { type: OrderType; title: string 
         </div>
         <section aria-labelledby="active-runs-title" className="flex flex-col gap-3"><h2 id="active-runs-title" className="text-base font-semibold">Lauf und Produktqueue</h2>
           {runs.length === 0 ? <p className="text-sm text-muted-foreground">Kein Lauf in diesem Bereich aktiv.</p> : runs.map(order => <RunSummary key={order.run_id} order={order} onReview={setReview} />)}</section>
-        <WaitingOrders orders={data.waiting} onDetail={setDetail} />
+        <WaitingOrders orders={data.waiting} onDetail={setDetail}
+          onDeleted={data.queue_debug_delete_enabled ? onDeleted : undefined} />
       </>}
       <OrderList data={data} loading={loading} error={error} search={search} status={status} offset={offset}
         onSearch={value => { setSearch(value); setOffset(0) }} onStatus={value => { setStatus(value); setOffset(0) }}

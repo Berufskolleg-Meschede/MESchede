@@ -162,3 +162,4 @@ class OrderPageView(BaseModel):
     source: SourceStatus
     refresh_interval_s: float
     stale_after_s: float
+    queue_debug_delete_enabled: bool = False
