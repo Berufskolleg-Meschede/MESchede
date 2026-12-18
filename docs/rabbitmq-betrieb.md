@@ -30,6 +30,10 @@ Das ERP holt sich die Lagerbewegungen selbst aus `storage` ab (Pull). Es braucht
 
 Die Management-Oberfläche ist im Image `rabbitmq:*-management` enthalten (Port 15672); ein eigener Container ist dafür nicht nötig.
 
+### Lagersnapshot (MES → ERP)
+
+Zusätzlich zu den Lagerbewegungen veröffentlicht das MES den SPS-Produktbestand als sechs `snapshot`-Nachrichten (je Produkt-ID 1–6) auf dieselbe Queue (`storage`): beim Start des MES, wenn die SPS wieder lesbar wird, und auf Anfrage (`POST /storage/snapshot`). Es gibt keine periodische Veröffentlichung. Das ERP braucht dafür keine zusätzlichen Rechte. Empfänger müssen `event_type` unterscheiden und Snapshots nach `occurred_at` einordnen; Details in `docs/specs/rabbitmq-lagersnapshot.md`.
+
 ## 3. Konfiguration im MES-Backend (`backend/.env`)
 
 ```env
