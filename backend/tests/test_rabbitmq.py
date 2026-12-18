@@ -25,7 +25,11 @@ from app.models.article import Article
 from app.models.storage import Storage, StorageEvent
 from app.models.storage_outbox_event import StorageOutboxEvent
 from app.services import storage_outbox
-from app.services.storage_outbox import get_outbox_dispatch_status, publish_pending_storage_events
+from app.services.storage_outbox import (
+    get_outbox_dispatch_status,
+    outbox_payload,
+    publish_pending_storage_events,
+)
 from app.workers import storage_consumer
 from app.workers.storage_consumer import _on_message, get_storage_consumer_status
 
@@ -103,7 +107,7 @@ class FakeClient:
     def __enter__(self):
         return self
 
-    def publish_storage_message(self, product_id, quantity_delta, message_id=None, occurred_at=None):
+    def publish_storage_event(self, payload, message_id):
         if FakeClient.fail_at is not None and len(FakeClient.published) + 1 == FakeClient.fail_at:
             raise FakeClient.error
         FakeClient.published.append(message_id)
@@ -242,18 +246,38 @@ def test_client_treats_none_return_of_confirmed_publish_as_success():
     client._connect = lambda: None
     client._channel = channel
 
-    client.publish_storage_message(
-        17, -1, message_id="mes-order:r:0", occurred_at=datetime(2026, 12, 18, 8, tzinfo=timezone.utc),
-    )
+    client.publish_storage_event({"item": "deckel.blau", "quantity_delta": -1}, message_id="plc-storage:1")
 
     call = channel.calls[0]
-    assert json.loads(call["body"]) == {
-        "product_id": 17, "quantity_delta": -1, "event_type": "delta",
-        "event_id": "mes-order:r:0", "occurred_at": "2026-12-18T08:00:00Z",
-    }
-    assert call["properties"].message_id == "mes-order:r:0"
+    assert json.loads(call["body"]) == {"item": "deckel.blau", "quantity_delta": -1}
+    assert call["routing_key"] == "lager"
+    assert call["properties"].message_id == "plc-storage:1"
     assert call["properties"].delivery_mode == 2
+    assert call["properties"].content_type == "application/json"
     assert call["mandatory"] is True
+
+
+def test_payload_for_plc_delta_snapshot_and_legacy_order_event():
+    at = datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)
+    delta = StorageOutboxEvent(event_id="e1", event_type="delta", item="produkt.salz_rot",
+                               quantity_delta=-2, quantity=3, created_at=at)
+    snapshot = StorageOutboxEvent(event_id="e2", event_type="snapshot", item="deckel.blau",
+                                  quantity=7, created_at=at)
+    legacy = StorageOutboxEvent(event_id="mes-order:r:0", product_id=17, quantity_delta=1,
+                                created_at=at.replace(tzinfo=None))
+
+    assert outbox_payload(delta) == {
+        "event_id": "e1", "event_type": "delta", "occurred_at": "2026-12-18T08:00:00Z",
+        "source": "plc_storage", "item": "produkt.salz_rot", "product_id": 1, "quantity_delta": -2, "quantity": 3,
+    }
+    assert outbox_payload(snapshot) == {
+        "event_id": "e2", "event_type": "snapshot", "occurred_at": "2026-12-18T08:00:00Z",
+        "source": "plc_storage", "item": "deckel.blau", "quantity": 7,
+    }
+    assert outbox_payload(legacy) == {
+        "event_id": "mes-order:r:0", "event_type": "delta", "occurred_at": "2026-12-18T08:00:00Z",
+        "source": "order", "product_id": 17, "quantity_delta": 1,
+    }
 
 
 # --------------------------------------------------------------------------- U4–U7 Eingang
@@ -335,26 +359,24 @@ def test_u8_status_reports_inbound_and_outbound_and_keeps_flat_fields(monkeypatc
     assert status["outbound"]["pending_count"] == 4
     assert status["outbound"]["oldest_pending_at"] == oldest.isoformat()
     assert "last_published_at" in status["outbound"]
+    assert set(status["plc_storage"]) == {"last_observed_at", "last_change_at", "last_error"}
 
 
 # --------------------------------------------------------------------------- U9 Erzeugung (PostgreSQL)
 
 
-def test_u9_good_units_create_one_stable_outbox_event_each(order_repository, order_payload):
+def test_u9_order_results_no_longer_create_stock_events(order_repository, order_payload):
+    """Lagerbewegungen kommen jetzt ausschließlich aus der PLC-Lagerbeobachtung (keine Doppelzählung)."""
     from app.services.product_result_service import ProductResultService
     from app.settings import OrderSettings
     from tests.test_order_services import finished_snapshot, running_order
 
     stored = running_order(order_repository, order_payload())
     settings = OrderSettings(contract_verified=True, product_results={11: "good", 12: "failed"})
-    service = ProductResultService(order_repository, settings)
-    observation = finished_snapshot(order_repository)
-    service.observe(stored.run.id, observation)
-    service.observe(stored.run.id, observation)
+    ProductResultService(order_repository, settings).observe(stored.run.id, finished_snapshot(order_repository))
 
     with Session(order_repository.engine) as session:
-        events = session.exec(select(StorageOutboxEvent)).all()
-    assert [(e.event_id, e.quantity_delta) for e in events] == [(f"mes-order:{stored.run.id}:0", 1)]
+        assert session.exec(select(StorageOutboxEvent)).all() == []
 
 
 # --------------------------------------------------------------------------- Integration (echter Broker)
@@ -418,8 +440,8 @@ def test_i1_outbox_message_arrives_in_format_v1(isolated_rabbitmq, outbox_engine
     assert properties.delivery_mode == 2
     assert properties.content_type == "application/json"
     assert json.loads(body) == {
-        "product_id": 17, "quantity_delta": -1, "event_type": "delta",
-        "event_id": "mes-order:run:0", "occurred_at": "2026-12-18T08:00:00Z",
+        "event_id": "mes-order:run:0", "event_type": "delta", "occurred_at": "2026-12-18T08:00:00Z",
+        "source": "order", "product_id": 17, "quantity_delta": -1,
     }
 
 

@@ -63,6 +63,12 @@ export interface StorageOutboundStatus {
   last_error: string | null
 }
 
+export interface StoragePlcWatchStatus {
+  last_observed_at: string | null
+  last_change_at: string | null
+  last_error: string | null
+}
+
 export interface StorageStatus {
   configured: boolean
   connected: boolean
@@ -71,6 +77,7 @@ export interface StorageStatus {
   stale_after_seconds: number
   inbound: StorageInboundStatus
   outbound: StorageOutboundStatus
+  plc_storage: StoragePlcWatchStatus
 }
 
 export interface AnalyticsRun {

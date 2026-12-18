@@ -9,9 +9,13 @@ from sqlmodel import Session, select
 
 from app.clients.rabbitmq.base import RabbitMQClient
 from app.models.storage_outbox_event import StorageOutboxEvent
+from app.services.storage_snapshot import PRODUCT_FIELDS
 
 
 _BATCH_SIZE = 100
+
+# Fertige Produkte tragen zusätzlich die Produkt-ID aus dem SPS-Vertrag (wie der Lager-Snapshot).
+PRODUCT_IDS_BY_ITEM = {f"produkt.{field}": product_id for product_id, field in PRODUCT_FIELDS}
 _MAX_BATCHES_PER_RUN = 10
 
 _status_lock = threading.Lock()
@@ -31,6 +35,35 @@ def _set_status(**values: object) -> None:
 
 def _reset_status_for_tests() -> None:
     _set_status(last_published_at=None, last_error=None)
+
+
+def _utc_iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def outbox_payload(event: StorageOutboxEvent) -> dict:
+    """Nachrichtenformat v2: PLC-Lagerplatz (``item``) oder Altereignis eines Auftrags."""
+    payload: dict = {
+        "event_id": event.event_id,
+        "event_type": event.event_type,
+        "occurred_at": _utc_iso(event.created_at),
+    }
+    if event.item is not None:
+        payload["source"] = "plc_storage"
+        payload["item"] = event.item
+        product_id = PRODUCT_IDS_BY_ITEM.get(event.item)
+        if product_id is not None:
+            payload["product_id"] = product_id
+        if event.event_type == "delta":
+            payload["quantity_delta"] = event.quantity_delta
+        payload["quantity"] = event.quantity
+    else:
+        payload["source"] = "order"
+        payload["product_id"] = event.product_id
+        payload["quantity_delta"] = event.quantity_delta
+    return payload
 
 
 def outbox_backlog_statement():
@@ -75,12 +108,7 @@ def _publish_batch(engine: Engine, client_holder: dict, client_factory, batch_si
                 client_holder["client"] = client
             client = client_holder["client"]
             for event in events:
-                client.publish_storage_message(
-                    event.product_id,
-                    event.quantity_delta,
-                    message_id=event.event_id,
-                    occurred_at=event.created_at,
-                )
+                client.publish_storage_event(outbox_payload(event), message_id=event.event_id)
                 event.published_at = datetime.now(timezone.utc)
                 published += 1
         finally:

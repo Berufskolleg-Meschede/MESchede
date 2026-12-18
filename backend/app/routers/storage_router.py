@@ -18,6 +18,7 @@ from app.services.storage_outbox import (
     get_outbox_dispatch_status,
     outbox_backlog_statement,
 )
+from app.services.plc_storage_events import get_plc_storage_watch_status
 from app.workers.storage_consumer import get_storage_consumer_status
 
 router = APIRouter(
@@ -68,6 +69,7 @@ async def get_storage_status(session: AsyncSession = Depends(get_session)):
     status["stale_after_seconds"] = int(os.getenv("STORAGE_STALE_AFTER_SECONDS", "3600"))
     status["inbound"] = inbound
     status["outbound"] = outbound
+    status["plc_storage"] = get_plc_storage_watch_status()
     return status
 
 
