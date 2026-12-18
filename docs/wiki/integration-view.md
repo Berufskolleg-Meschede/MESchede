@@ -6,7 +6,7 @@ The frontend page `/integration` (navigation entry **Vernetzung**) shows the MES
 
 - **Readiness for ERP orders:** order admission (`GET /orders/input-context?order_type=production`; the ERP only sends orders while `available` is `true`), order worker (`GET /productionorder/queue-status`), PLC connection and freshness, and the dispatch lock (`dispatch` and `source` of `GET /productionorder/`). Each check shows the backend's reason verbatim; a summary line names every finding.
 - **Orders from the ERP:** production orders whose ID starts with `ERP-FA-`, newest arrival first, with arrival (`accepted_at`), observed start and end, status and run phase, planned/good/failed quantities, and the review reason. The latest arrival is highlighted. The order ID opens the existing order detail dialog.
-- **Outbound messages:** RabbitMQ outbound backlog, last publication and last error, inbound consumer state (`GET /storage/status`), webhook targets and their last ten deliveries (`/webhooks/*`). An empty target list means `MES_WEBHOOK_TARGETS` is not set.
+- **Outbound messages:** PLC storage watcher that produces the stock events since #107 (`plc_storage`: last read, last change, last error), RabbitMQ outbound backlog, last publication and last error, inbound consumer state (`GET /storage/status`), webhook targets and their last ten deliveries (`/webhooks/*`). An empty target list means `MES_WEBHOOK_TARGETS` is not set.
 
 The page refreshes every 5 seconds. A failing endpoint only affects its own section and keeps the last loaded data visible.
 

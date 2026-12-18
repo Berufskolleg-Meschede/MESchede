@@ -1,5 +1,5 @@
 import type { StorageStatus, WebhookEventTypeInfo } from '@/lib/types'
-import { formatTime, inboundCheck, outboundCheck, type Section, type WebhookTarget } from '@/lib/integration'
+import { formatTime, inboundCheck, outboundCheck, plcStorageCheck, type Section, type WebhookTarget } from '@/lib/integration'
 import { CheckBadge, CheckList } from '@/components/integration-checks'
 import { StatusBadge } from '@/components/status-badge'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
@@ -71,8 +71,8 @@ export function IntegrationOutbound({ storage, webhooks, eventTypes, checkedAt }
   const outbound = storage.data?.outbound
   return <section aria-labelledby="outbound-title" className="flex flex-col gap-4">
     <div><h2 id="outbound-title" className="text-base font-semibold">Ausgehende Meldungen</h2>
-      <p className="mt-1 text-xs text-muted-foreground">Lagerbewegungen je gutem Teil über RabbitMQ und Auftragsereignisse per Webhook.</p></div>
-    <CheckList label="RabbitMQ-Zustand" checks={[outboundCheck(storage, checkedAt), inboundCheck(storage)]} />
+      <p className="mt-1 text-xs text-muted-foreground">Bestandsänderungen der SPS-Lager über RabbitMQ und Auftragsereignisse per Webhook.</p></div>
+    <CheckList label="RabbitMQ-Zustand" checks={[plcStorageCheck(storage, checkedAt), outboundCheck(storage, checkedAt), inboundCheck(storage)]} />
     <dl className="grid grid-cols-1 gap-4 rounded-sm border border-border bg-card px-5 py-4 text-sm sm:grid-cols-3">
       {[['Offene Ausgangsereignisse', outbound ? outbound.pending_count ?? 'nicht lesbar' : '—'],
         ['Ältestes offenes Ereignis', outbound ? formatTime(outbound.oldest_pending_at, 'keines') : '—'],

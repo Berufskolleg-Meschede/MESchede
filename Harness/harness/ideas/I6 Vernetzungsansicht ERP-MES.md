@@ -12,7 +12,7 @@ Bei einer gestörten ERP-Anbindung soll im MES ohne Swagger, Datenbank oder Logs
 
 ## Kontext
 
-Das ERP (AZuBi-ERP) liest `GET /orders/input-context?order_type=production` und `GET /productionorder/{order_id}` und übergibt Fertigungsaufträge mit `POST /productionorder/` als `ERP-FA-{id}` beziehungsweise `ERP-FA-{id}-{n}`. Das ERP sendet nur, wenn `available` im Input-Kontext `true` ist. Das MES meldet Lagerbewegungen über die RabbitMQ-Outbox und Auftragsereignisse über Webhooks (#104).
+Das ERP (AZuBi-ERP) liest `GET /orders/input-context?order_type=production` und `GET /productionorder/{order_id}` und übergibt Fertigungsaufträge mit `POST /productionorder/` als `ERP-FA-{id}` beziehungsweise `ERP-FA-{id}-{n}`. Das ERP sendet nur, wenn `available` im Input-Kontext `true` ist. Das MES meldet Bestandsänderungen der SPS-Lager (seit #107 über die Lagerbeobachtung `plc_storage`) über die RabbitMQ-Outbox und Auftragsereignisse über Webhooks (#104).
 
 Alle dafür nötigen Daten liefert das Backend bereits lesend: Auftragsliste mit `dispatch` und `source`, `queue-status`, Input-Kontext, `GET /storage/status` sowie die Webhook-Endpunkte. Bisher zeigt keine Seite diese Daten zusammen; Dashboard und Auftragsseiten trennen nicht nach ERP-Herkunft und zeigen weder RabbitMQ noch Webhooks.
 
@@ -24,7 +24,7 @@ Das MES protokolliert keine eingehenden HTTP-Abrufe des ERP. Der letzte Kontakt 
 - `backend/app/routers/productionorders_router.py`, `backend/app/routers/orders_router.py`, `backend/app/routers/storage_router.py`, `backend/app/routers/webhooks_router.py`
 - `backend/app/repositories/order_repository.py` (`page_snapshot`: Suche per `like`, Sortierung aufsteigend nach `accepted_sequence`, `limit` ≤ 200)
 - `backend/app/workers/order_worker_host.py` (`diagnostics`, Workerphasen)
-- `backend/app/services/storage_outbox.py`, `backend/app/workers/storage_consumer.py`
+- `backend/app/services/storage_outbox.py`, `backend/app/services/plc_storage_events.py` (#107), `backend/app/workers/storage_consumer.py`
 - `backend/app/repositories/webhook_repository.py` (`subscriptions` liefert bei leerem `MES_WEBHOOK_TARGETS` eine leere Liste)
 - AZuBi-ERP `README.md` (Kennung `ERP-FA-{id}`, Abhängigkeit vom Input-Kontext)
 - Reproduzierbare Beobachtung in der lokalen Simulation (`http://localhost:51031`): 8 abgeschlossene `ERP-FA-*`-Aufträge, Outbox konfiguriert, Webhooks leer
@@ -43,7 +43,7 @@ Im MES-Frontend soll eine rein lesende Debugseite die MES-Seite der ERP-Anbindun
 
 #### 2. Welches beobachtbare Verhalten wird erwartet und welchen Nutzen bringt es?
 
-**Antwort:** Eine Zusammenfassung oben nennt „bereit“, „eingeschränkt“ oder „gestört“ samt dem ersten Grund im Backendwortlaut. Prüfpunkte zeigen Auftragsannahme (Katalog), Auftragsworker, SPS-Verbindung und Startsperre. Die ERP-Aufträge erscheinen neueste zuerst mit Eingang, beobachtetem Start/Ende, Status, Phase, Mengen und Prüfgrund; der letzte Eingang steht hervorgehoben. Darunter stehen RabbitMQ-Ausgang/-Eingang und Webhooks mit den letzten Zustellungen. Nutzen: Ursache einer Störung (ERP sendet nicht, MES nimmt nicht an, SPS startet nicht, Meldungen bleiben hängen) ist ohne Werkzeugwechsel eingrenzbar.
+**Antwort:** Eine Zusammenfassung oben nennt „bereit“, „eingeschränkt“ oder „gestört“ samt dem ersten Grund im Backendwortlaut. Prüfpunkte zeigen Auftragsannahme (Katalog), Auftragsworker, SPS-Verbindung und Startsperre. Die ERP-Aufträge erscheinen neueste zuerst mit Eingang, beobachtetem Start/Ende, Status, Phase, Mengen und Prüfgrund; der letzte Eingang steht hervorgehoben. Darunter stehen SPS-Lagerbeobachtung, RabbitMQ-Ausgang/-Eingang und Webhooks mit den letzten Zustellungen. Nutzen: Ursache einer Störung (ERP sendet nicht, MES nimmt nicht an, SPS startet nicht, Meldungen bleiben hängen) ist ohne Werkzeugwechsel eingrenzbar.
 
 #### 3. Welche Risiken und Randfälle bestehen?
 

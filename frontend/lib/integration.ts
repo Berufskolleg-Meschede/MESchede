@@ -1,5 +1,5 @@
 import type { DispatchStatus, OrderInputContext, OrderPageData, OrderRunView, QueueStatus, SourceStatus,
-  StorageStatus, WebhookDelivery, WebhookEventTypeInfo, WebhookSubscription } from './types'
+  StoragePlcWatchStatus, StorageStatus, WebhookDelivery, WebhookEventTypeInfo, WebhookSubscription } from './types'
 
 /** Präfix, mit dem das ERP Fertigungsaufträge an das MES übergibt (`ERP-FA-{id}` oder `ERP-FA-{id}-{n}`). */
 export const ERP_ORDER_PREFIX = 'ERP-FA-'
@@ -9,6 +9,8 @@ export const INTEGRATION_REFRESH_S = 5
 export const WEBHOOK_DELIVERY_LIMIT = 10
 /** Ab diesem Alter gilt ein noch nicht veröffentlichtes RabbitMQ-Ereignis als Rückstau. */
 export const OUTBOX_BACKLOG_AFTER_S = 60
+/** Ab diesem Alter gilt die letzte Lesung der SPS-Lager als veraltet (Standardintervall 2 s). */
+export const PLC_STORAGE_STALE_AFTER_S = 60
 
 /** Ergebnis eines einzelnen Endpunkts; `data` bleibt bei einem späteren Fehler der letzte bekannte Stand. */
 export interface Section<T> {
@@ -240,7 +242,7 @@ export function readinessChecks(snapshot: IntegrationSnapshot, now: number): Che
 }
 
 export function outboundCheck(section: Section<StorageStatus>, now: number): Check {
-  const label = 'RabbitMQ-Ausgang (Lagerbewegungen)'
+  const label = 'RabbitMQ-Ausgang (Lagerereignisse)'
   if (!section.data || section.error) { return unavailable('outbound', label, section) }
   const outbound = section.data.outbound
   const published = `Letzte Veröffentlichung: ${formatTime(outbound.last_published_at, 'seit Backendstart keine')}`
@@ -257,6 +259,28 @@ export function outboundCheck(section: Section<StorageStatus>, now: number): Che
   }
   return { id: 'outbound', label, state: 'ok',
     summary: outbound.pending_count === 0 ? 'Keine offenen Ereignisse' : `${outbound.pending_count} Ereignisse in Zustellung`, detail: published }
+}
+
+/** Bewertet die Lagerbeobachtung, aus der die ausgehenden Lagerereignisse entstehen (ab #107). */
+export function plcStorageCheck(section: Section<StorageStatus>, now: number): Check {
+  const label = 'SPS-Lagerbeobachtung'
+  if (!section.data || section.error) { return unavailable('plc-storage', label, section) }
+  const watch = section.data.plc_storage as StoragePlcWatchStatus | undefined
+  if (!watch) {
+    return { id: 'plc-storage', label, state: 'info', summary: 'Nicht verfügbar',
+      detail: 'Diese Backendversion meldet keinen Zustand der Lagerbeobachtung.' }
+  }
+  const detail = `Letzte Lesung: ${formatTime(watch.last_observed_at, 'keine')} · Letzte Änderung: ${formatTime(watch.last_change_at, 'seit Backendstart keine')}`
+  if (watch.last_error) {
+    return { id: 'plc-storage', label, state: 'error', summary: watch.last_error, detail }
+  }
+  if (watch.last_observed_at === null) {
+    return { id: 'plc-storage', label, state: 'warning', summary: 'Noch kein Lagerstand gelesen', detail }
+  }
+  if (now - Date.parse(watch.last_observed_at) > PLC_STORAGE_STALE_AFTER_S * 1000) {
+    return { id: 'plc-storage', label, state: 'warning', summary: 'Letzte Lesung veraltet', detail }
+  }
+  return { id: 'plc-storage', label, state: 'ok', summary: 'Lagerstände werden gelesen', detail }
 }
 
 export function inboundCheck(section: Section<StorageStatus>): Check {

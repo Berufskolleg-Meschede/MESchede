@@ -15,7 +15,7 @@ Bei API-Ausfall bleiben letzte Daten mit Fehler-/Aktualitätshinweis sichtbar. O
 
 ## Vernetzung (ERP-Anbindung)
 
-`/integration` zeigt rein lesend die MES-Seite der ERP-Anbindung: ob Aufträge angenommen und gestartet werden können (Produktkatalog, Auftragsworker, SPS-Verbindung, Startsperre), die vom ERP übergebenen Fertigungsaufträge (`ERP-FA-*`) mit Eingang, beobachtetem Start/Ende und Mengen sowie den Zustand von RabbitMQ-Ausgang/-Eingang und Webhooks. Die Seite aktualisiert sich alle 5 Sekunden; jeder Endpunkt meldet Ausfälle einzeln. Auftragsdaten laufen über `/api/mes/*` (`MES_BACKEND_URL`), RabbitMQ- und Webhookstatus über `/api/*` (`BACKEND_INTERNAL_URL`). Das MES protokolliert keine Abrufe des ERP; als letzter Kontakt gilt nur der Eingang des neuesten ERP-Auftrags. [Spec](../docs/specs/integration-debug-view.md).
+`/integration` zeigt rein lesend die MES-Seite der ERP-Anbindung: ob Aufträge angenommen und gestartet werden können (Produktkatalog, Auftragsworker, SPS-Verbindung, Startsperre), die vom ERP übergebenen Fertigungsaufträge (`ERP-FA-*`) mit Eingang, beobachtetem Start/Ende und Mengen sowie den Zustand von SPS-Lagerbeobachtung, RabbitMQ-Ausgang/-Eingang und Webhooks. Die Seite aktualisiert sich alle 5 Sekunden; jeder Endpunkt meldet Ausfälle einzeln. Auftragsdaten laufen über `/api/mes/*` (`MES_BACKEND_URL`), RabbitMQ- und Webhookstatus über `/api/*` (`BACKEND_INTERNAL_URL`). Das MES protokolliert keine Abrufe des ERP; als letzter Kontakt gilt nur der Eingang des neuesten ERP-Auftrags. [Spec](../docs/specs/integration-debug-view.md).
 
 ## Aufträge manuell erfassen (Issue #30)
 

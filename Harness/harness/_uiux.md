@@ -144,7 +144,7 @@ Quantity bars are thin, static, and subdued (`#98aaa0` on a secondary surface). 
 
 The **Vernetzung** page (`/integration`) is a read-only diagnostic view of the ERP integration from the MES side. Spec: `../../docs/specs/integration-debug-view.md`.
 
-- Order content by diagnostic value: a one-line overall result first (**ERP-Anbindung bereit / eingeschränkt / gestört**, or **MES-Backend nicht erreichbar**), then the individual checks, then the ERP orders, then outbound messages.
+- Order content by diagnostic value: a one-line overall result first (**ERP-Anbindung bereit / eingeschränkt / gestört**, or **MES-Backend nicht erreichbar**), then the individual checks, then the ERP orders, then outbound messages (PLC storage watcher, RabbitMQ, webhooks).
 - Each check shows a label, a state (**In Ordnung**, **Warnung**, **Störung**, **Unbekannt**, **Hinweis**) with the same 6 px dot pattern as status badges, and the backend's reason verbatim. Long technical messages wrap instead of being truncated.
 - Only orders with the ERP prefix `ERP-FA-` are listed, newest arrival first. The latest arrival is the prominent value. Observed start and end show the delay after arrival and the run duration; unobserved times stay `—`.
 - The page states that the MES does not log ERP requests and that the latest arrival only approximates the last ERP contact. Do not present it as a heartbeat.
