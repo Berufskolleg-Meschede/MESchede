@@ -1,10 +1,10 @@
 """Geordneter Lesezugriff auf die SPS-Lagerknoten über die vorhandene OPC-UA-Implementierung."""
 
-import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+from app.clients.execution import run_opc_ordered
 from app.clients.opc_ua_client import OpcUaClient
 from app.domain.lager_snapshot import GehaeuseBestand, LagerSnapshot, ProduktBestand
 
@@ -30,12 +30,8 @@ class PlcStorageGateway:
 
     async def _invoke(self, operation):
         """Lässt eine begonnene I/O-Operation auch bei Taskcancel geordnet auslaufen."""
-        future = asyncio.get_running_loop().run_in_executor(self.executor, operation)
-        try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            await future
-            raise
+        # Bugfix #100: gemeinsamer Pfad, der abgebrochene OPC-UA-Requests als Verbindungsfehler meldet.
+        return await run_opc_ordered(self.executor, operation)
 
     def _root(self):
         """Löst den Datenbaustein auf dem I/O-Thread auf und cached ihn bis zum Verbindungsabbruch."""
