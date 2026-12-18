@@ -3,6 +3,7 @@ from datetime import timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.db import get_session
@@ -18,6 +19,33 @@ router = APIRouter(
     prefix="/storage",
     tags=["storage"]
 )
+
+
+async def _require_article(session: AsyncSession, article_id: int) -> None:
+    """Weist Lagerbestände für unbekannte Artikel mit 404 statt mit einem Datenbankfehler ab."""
+    article = await session.get(Article, article_id)
+    if article is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Der Artikel {article_id} ist im MES nicht vorhanden. Bitte zuerst den Artikel anlegen."
+        )
+
+
+async def _commit_storage(session: AsyncSession, storage: Storage) -> None:
+    """Speichert einen Lagerbestand und meldet einen doppelten Artikelbestand als Konflikt."""
+    session.add(storage)
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Für den Artikel {storage.article_id} existiert bereits ein Lagerbestand. "
+                "Bitte den vorhandenen Eintrag ändern."
+            )
+        ) from error
+    await session.refresh(storage)
 
 
 @router.get("/status")
@@ -75,14 +103,12 @@ async def post_storage(
     storage: StorageBase,
     session: AsyncSession = Depends(get_session)
 ):
+    await _require_article(session, storage.article_id)
     db_storage = Storage(
         **storage.model_dump()
     )
 
-    session.add(db_storage)
-
-    await session.commit()
-    await session.refresh(db_storage)
+    await _commit_storage(session, db_storage)
 
     return db_storage
 
@@ -104,6 +130,7 @@ async def patch_storage(
             detail="Storage item not found"
         )
 
+    await _require_article(session, updated_data.article_id)
     update_data = updated_data.model_dump(
         exclude_unset=True
     )
@@ -111,10 +138,7 @@ async def patch_storage(
     for key, value in update_data.items():
         setattr(storage, key, value)
 
-    session.add(storage)
-
-    await session.commit()
-    await session.refresh(storage)
+    await _commit_storage(session, storage)
 
     return storage
 

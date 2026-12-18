@@ -320,3 +320,14 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Prüft:** Idempotente Persistenz über Repository-Neustart, Bauplandaten, Umbenennung/Deaktivierung ohne Löschen, verspätete Snapshots, typspezifische Kapazitäten, Erhalt bei Fehlern, Veraltung, getrennte Gateway-Lebensdauer ohne Blockierung der Auftragsbeobachtung, rein DB-gestützte Annahme/Vorbereitung, expliziter Abgleich ohne Start, additive Migration und Browserbutton ohne Auftrags-POST.
 - **Ausführung:** Vollständige Backendregression: 211 bestanden, nur die beiden oben dokumentierten Bestandsfehler. Browser: 56 bestanden. TypeScript und ESLint auf geänderten Dateien erfolgreich. Migration zusätzlich auf lokaler Projektdatenbank angewendet; Katalogimport ohne Workerstart.
 - **Abgrenzung:** Ein live ausgelesener Katalog bestätigt keine erfolgreiche Produktion über die neue UI.
+
+## B1 – Lagerbestand für unbekannten Artikel
+
+- **Spec:** `../spec/B1 Lagerbestand für unbekannten Artikel.md`
+- **Akzeptanzkriterium:** B1-01 bis B1-04.
+- **State:** Passed
+- **Testdatei:** `backend/tests/test_storage_api.py`
+- **Test:** `test_post_storage_for_unknown_article_returns_404`, `test_post_storage_for_known_article_is_saved`, `test_post_second_storage_for_same_article_returns_409`, `test_patch_storage_to_unknown_article_returns_404`
+- **Prüft:** 404 ohne Speichern für unbekannte Artikel beim Anlegen und Ändern, unverändertes Anlegen für vorhandene Artikel, 409 mit Rollback bei doppeltem Bestand.
+- **Ausführung:** `DATABASE_URL=… python -m pytest tests/test_storage_api.py`: 4 bestanden; ohne die Korrektur schlagen 3 der 4 Tests fehl. Vollständige Backendregression: 151 bestanden, 69 übersprungen (PostgreSQL-Opt-in), 1 Bestandsfehler `test_storage_consumer.py::test_message_id_can_supply_missing_event_id`, der auf `main` identisch auftritt.
+- **Hinweis:** Die Tests nutzen eine Fake-Sitzung; der echte Fremdschlüssel wurde zusätzlich in der lokalen Produktionssimulation reproduziert.
