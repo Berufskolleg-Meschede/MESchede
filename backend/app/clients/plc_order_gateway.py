@@ -4,9 +4,10 @@ import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from itertools import batched
 from typing import Protocol
 
-from app.clients.execution import run_opc_ordered
+from app.clients.execution import refresh_stale_nodes, run_opc_ordered
 from app.clients.opc_ua_client import OpcUaClient
 from app.domain.order_run import OrderType
 from app.domain.plc_snapshot import PlcSnapshot, ProductObservation
@@ -58,11 +59,14 @@ class PlcOrderGateway:
         self.roots: dict[OrderType, object] = {}
         self.root_names: tuple[str, str, str] | None = None
         self.database = None
+        self.structure_settings = None
 
-    async def _invoke(self, operation):
+    async def _invoke(self, operation, *, retry_read=False):
         """Lässt eine begonnene I/O-Operation auch bei Taskcancel geordnet auslaufen."""
-        # Bugfix #100: gemeinsamer Pfad, der abgebrochene OPC-UA-Requests als Verbindungsfehler meldet.
-        return await run_opc_ordered(self.executor, operation)
+        return await run_opc_ordered(
+            self.executor,
+            lambda: refresh_stale_nodes(operation, self._disconnect, retry_read),
+        )
 
     def _root(self, kind: OrderType):
         """Löst konfigurierte Auftragsslots auf dem I/O-Thread auf."""
@@ -76,10 +80,18 @@ class PlcOrderGateway:
             if not self.url:
                 raise ValueError("Die OPC-UA-Adresse ist nicht konfiguriert.")
             self.client = OpcUaClient(self.url)
+        structure_settings = (
+            configured.opcua_node_kopf, configured.opcua_node_auftragssteuerung,
+            configured.opcua_node_feedback, configured.opcua_node_status,
+            configured.opcua_node_inhalt, configured.opcua_node_produktqueue_pattern,
+        )
+        if (root_names, structure_settings) != (self.root_names, self.structure_settings):
+            self.client.invalidate_structure()
+            self.structure_settings = structure_settings
         if not self.roots or root_names != self.root_names:
             try:
                 if not self.connected:
-                    self.client.client.connect()
+                    self.client.connect_sync()
                     self.connected = True
                 database = self.client._find_node_by_name_sync(
                     self.client.client.get_objects_node(), root_names[2], None,
@@ -100,85 +112,106 @@ class PlcOrderGateway:
                 raise
         return self.roots[kind]
 
-    def _optional_value(self, node, name: str) -> int | None:
-        """Lässt nicht verfügbare Produktfelder unbekannt statt Standardwerte einzusetzen."""
-        try:
-            value = self.client._get_child(node, name).get_value()
-        except KeyError:
-            return None
-        return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-    def _read_sync(self, kind: OrderType) -> PlcSnapshot:
-        """Verhindert gemischte Produktresultate beim Wechsel der Auftragsnummer."""
-        root = self._root(kind)
-        configured = self.settings_provider()
+    def _order_state_nodes(self, root, configured):
         header = self.client._get_child(root, configured.opcua_node_kopf)
-        number = self.client._get_child(header, "Auftragsnummer").get_value()
-        initial_status = self.client.read_status_mes(root, configured.opcua_node_feedback, configured.opcua_node_status)
-        initial_command = self.client.read_auftragssteuerung(root, configured.opcua_node_kopf, configured.opcua_node_auftragssteuerung)
         content = self.client._get_child(root, configured.opcua_node_inhalt)
-        count = self.client.read_anzahl(root, configured.opcua_node_inhalt)
-        if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= 255:
-            raise ValueError("Die PLC liefert eine ungültige Produktanzahl.")
+        feedback = self.client._get_child(root, configured.opcua_node_feedback)
+        nodes = [
+            self.client._get_child(header, "Auftragsnummer"),
+            self.client._get_child(content, "Anzahl"),
+            self.client._get_child(feedback, configured.opcua_node_status),
+            self.client._get_child(header, configured.opcua_node_auftragssteuerung),
+        ]
+        return content, nodes
+
+    def _read_products(self, content, count, pattern):
+        fields = ("ProduktID", "Seriennummer", "Sequenznummer", "Status", "Fehlercode")
+        positions = {}
+        nodes = []
+        for index in range(count):
+            slot = self.client._get_product_queue_item(content, index, pattern)
+            children = self.client.children_by_name(slot)
+            for name in fields:
+                if name in children:
+                    positions[index, name] = len(nodes)
+                    nodes.append(children[name])
+        values = self.client.read_values(nodes, optional=True)
         products = []
         for index in range(count):
-            item = self.client._get_product_queue_item(content, index, configured.opcua_node_produktqueue_pattern)
-            products.append(ProductObservation(
-                index, self._optional_value(item, "ProduktID"), self._optional_value(item, "Seriennummer"),
-                self._optional_value(item, "Sequenznummer"), self._optional_value(item, "Status"),
-                self._optional_value(item, "Fehlercode"),
-            ))
-        status = self.client.read_status_mes(root, configured.opcua_node_feedback, configured.opcua_node_status)
-        command = self.client.read_auftragssteuerung(root, configured.opcua_node_kopf, configured.opcua_node_auftragssteuerung)
-        final_count = self.client.read_anzahl(root, configured.opcua_node_inhalt)
-        final_number = self.client._get_child(header, "Auftragsnummer").get_value()
-        if (final_number, final_count, status, command) != (number, count, initial_status, initial_command):
-            raise ValueError("Der PLC-Auftragszustand änderte sich während der Beobachtung.")
-        if any(isinstance(value, bool) or not isinstance(value, int) for value in (number, status, command)):
+            observed = []
+            for name in fields:
+                position = positions.get((index, name))
+                value = None if position is None else values[position]
+                observed.append(value if type(value) is int else None)
+            products.append(ProductObservation(index, *observed))
+        return tuple(products)
+
+    def _read_sync(self, kind: OrderType) -> PlcSnapshot:
+        """Verwirft Produktdaten, wenn sich der Auftragszustand während des Lesens ändert."""
+        root = self._root(kind)
+        configured = self.settings_provider()
+        content, controls = self._order_state_nodes(root, configured)
+        initial = self.client.read_values(controls)
+        _, count, _, _ = initial
+        if type(count) is not int or not 0 <= count <= 255:
+            raise ValueError("Die PLC liefert eine ungültige Produktanzahl.")
+        products = self._read_products(content, count, configured.opcua_node_produktqueue_pattern)
+        final = self.client.read_values(controls)
+        if any(type(value) is not int for value in (*initial, *final)):
             raise ValueError("Die PLC liefert ungültige Auftrags- oder Statuswerte.")
-        return PlcSnapshot(kind, number, command, status, datetime.now(timezone.utc), tuple(products), count)
+        if final != initial:
+            raise ValueError("Der PLC-Auftragszustand änderte sich während der Beobachtung.")
+        number, count, status, command = final
+        return PlcSnapshot(kind, number, command, status, datetime.now(timezone.utc), products, count)
 
     async def read(self, kind: OrderType) -> PlcSnapshot:
         """Liest den Slot ohne Schreibzugriff auf MES-, HMI- oder Feedbackwerte."""
-        return await self._invoke(lambda: self._read_sync(kind))
+        return await self._invoke(lambda: self._read_sync(kind), retry_read=True)
 
     def _read_input_catalog_sync(self, kind: OrderType) -> OrderCatalog:
         """Verlangt tatsächliche ID-/Textfelder und lückenlose Queue-Slots ab null."""
         root = self._root(kind)
         catalog = self.client._get_child(self.database, "Produktspezifikation")
-        products = []
-        for node in catalog.get_children():
-            name = node.get_browse_name().Name
+        records = []
+        identity_nodes = []
+        for name, node in self.client.children_by_name(catalog).items():
             index = name.rsplit("[", 1)[-1].rstrip("]")
             if not index.isdecimal() or int(index) == 0:
                 continue
-            fields = {field.get_browse_name().Name: field for field in node.get_children()}
-            product_id = fields["ProduktID"].get_value()
-            text = fields["Produkttext"].get_value()
+            fields = self.client.children_by_name(node)
+            records.append((int(index), fields))
+            identity_nodes.extend((fields["ProduktID"], fields["Produkttext"]))
+        identities = batched(self.client.read_values(identity_nodes), 2, strict=True)
+        specification_fields = (*CATALOG_BYTE_FIELDS, *CATALOG_REAL_FIELDS)
+        specification_nodes = []
+        occupied = []
+        for (index, fields), (product_id, text) in zip(records, identities, strict=True):
             if product_id == 0 and text == "":
                 continue
+            occupied.append((index, product_id, text))
+            specification_nodes.extend(fields[field] for field in specification_fields)
+        values = iter(self.client.read_values(specification_nodes))
+        products = []
+        for index, product_id, text in occupied:
             specification = {}
             for field in CATALOG_BYTE_FIELDS:
-                value = fields[field].get_value()
+                value = next(values)
                 if type(value) is not int or not 0 <= value <= 255:
                     raise ValueError(f"Das SPS-Bauplanfeld {field} ist kein gültiger USInt-Wert.")
                 specification[field] = value
             for field in CATALOG_REAL_FIELDS:
-                value = fields[field].get_value()
+                value = next(values)
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                     raise ValueError(f"Das SPS-Bauplanfeld {field} ist kein endlicher Zahlenwert.")
                 specification[field] = value
             products.append(CatalogProduct(product_id=product_id, product_text=text,
-                                           source_index=int(index), specification=specification))
+                                           source_index=index, specification=specification))
         if len({item.product_id for item in products}) != len(products):
             raise ValueError("Die Produktspezifikationen enthalten doppelte Produkt-IDs.")
         configured = self.settings_provider()
         content = self.client._get_child(root, configured.opcua_node_inhalt)
         pattern = configured.opcua_node_produktqueue_pattern
-        container_name = pattern.split("[", 1)[0]
-        children = content.get_children()
-        container = next((node for node in children if node.get_browse_name().Name == container_name), None)
-        names = {node.get_browse_name().Name for node in (container.get_children() if container else children)}
+        names = self.client.queue_children(content, pattern)
         capacity = 0
         while capacity < 255 and (str(capacity) in names or pattern.format(index=capacity) in names):
             capacity += 1
@@ -186,7 +219,7 @@ class PlcOrderGateway:
 
     async def read_input_catalog(self, kind: OrderType) -> OrderCatalog:
         """Serialisiert die reine Katalog-/Kapazitätsabfrage mit dem vorhandenen PLC-I/O."""
-        return await self._invoke(lambda: self._read_input_catalog_sync(kind))
+        return await self._invoke(lambda: self._read_input_catalog_sync(kind), retry_read=True)
 
     async def write(self, kind: OrderType, payload: MESAuftrag) -> None:
         """Nutzt den vorhandenen validierten Writer mit Start als letzter Operation."""
@@ -207,11 +240,11 @@ class PlcOrderGateway:
             """Quittiert den passenden Slot ohne Änderung an HMI oder Feedback."""
             root = self._root(kind)
             configured = self.settings_provider()
-            header = self.client._get_child(root, configured.opcua_node_kopf)
-            if self.client._get_child(header, "Auftragsnummer").get_value() != expected_order_number:
+            _, controls = self._order_state_nodes(root, configured)
+            number, status, command = self.client.read_values([controls[0], *controls[2:]])
+            if number != expected_order_number:
                 raise ValueError("Die PLC-Auftragsidentität änderte sich vor dem Reset.")
-            if (self.client.read_status_mes(root, configured.opcua_node_feedback, configured.opcua_node_status) != 5 or
-                    self.client.read_auftragssteuerung(root, configured.opcua_node_kopf, configured.opcua_node_auftragssteuerung) != 1):
+            if status != 5 or command != 1:
                 raise ValueError("Der PLC-Abschluss ist vor dem Reset nicht mehr bestätigt.")
             self.client.clear_product_queue(root, configured.opcua_node_inhalt, configured.opcua_node_produktqueue_pattern)
             self.client.write_anzahl(root, 0, configured.opcua_node_inhalt)
@@ -227,8 +260,9 @@ class PlcOrderGateway:
         self.roots = {}
         self.root_names = None
         self.database = None
+        self.structure_settings = None
         if client is not None:
-            client.client.disconnect()
+            client.disconnect_sync()
 
     async def reconnect(self) -> None:
         """Verwirft eine fehlgeschlagene Verbindung vor dem nächsten Leseversuch."""
