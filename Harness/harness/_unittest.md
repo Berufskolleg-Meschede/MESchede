@@ -374,3 +374,14 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Prüft:** Format und Zuordnung ohne echten Broker (Fake-Client und Fake-Channel), Auslöser, Wiederholungs- und Einmal-Logik mit Fake-Gateway, HTTP-Vertrag der Route.
 - **Ausführung:** Am 2026-12-18 mit Python 3.14 im Backendcontainer: `python -m pytest tests/test_storage_snapshot.py -q`: 15 bestanden. Gesamtlauf `python -m pytest -q` im Backendcontainer gegen Wegwerf-PostgreSQL und -RabbitMQ: 260 bestanden, 3 fehlgeschlagen (`tests/test_startup_script.py`); dieselben 3 Fehlschläge treten auf unverändertem `main` (c76d411) auf (245 bestanden).
 - **Hinweis:** Kein echter SPS- und kein echter Broker-Test in dieser Datei; der Ablauf Worker-Auslöser → Snapshot → Broker und die Anfrage-Route wurden lokal mit simuliertem OPC-UA-Server (nur Lagerknoten) und echtem RabbitMQ geprüft; der Auftragsworker selbst lief dabei nicht gegen die Simulation.
+
+## I6 – Vernetzungsansicht
+
+- **Spec:** `../../docs/specs/integration-debug-view.md`
+- **Akzeptanzkriterium:** AC-01 bis AC-14.
+- **State:** NotApplicable
+- **Testdatei:** Keine; ein Playwright-Browsertest wurde auf Wunsch des Benutzers ausgelassen.
+- **Test:** Keiner.
+- **Prüft:** Die Seite ist reine Anzeige ohne Fachlogik; ein Unit Test ist ungeeignet, der vorgesehene Browsertest wurde auf Wunsch des Benutzers ausgelassen. Stattdessen manuelle Prüfung gegen die lokale Simulation (MES-Backend `main` auf Port 51031, simulierte SPS, ERP-Simulation): Bereitschaft „ERP-Anbindung bereit“ mit allen vier Prüfpunkten, 10 ERP-Aufträge neueste zuerst, live angelegter Auftrag `ERP-FA-11` erscheint als letzter Eingang (Eingang → Start 6 s, Laufzeit 2 s), RabbitMQ-Ausgang ohne offene Ereignisse, Eingang „Nicht konfiguriert“, Webhooks „Nicht konfiguriert“; ausschließlich `GET`-Anfragen; keine horizontale Seitenverschiebung bei 1400 und 390 px.
+- **Ausführung:** Am 18.12.2026: `npx tsc --noEmit` und `npx eslint` auf geänderte Dateien erfolgreich, `next build` erfolgreich; manuelle Sichtprüfung per Screenshot (Desktop 1400 px, Mobil 390 px).
+- **Hinweis:** Störungs-, Ausfall-, Webhook-Zustellungs- und >200-Fälle (AC-05 bis AC-11, AC-13) wurden nicht im Browser nachgestellt, da die Simulation diese Zustände nicht zeigt; sie sind nur durch Codeprüfung belegt. Das Simulationsbackend enthält #107 noch nicht; die SPS-Lagerbeobachtung erschien dort erwartungsgemäß als „Nicht verfügbar“, der Zustand mit `plc_storage` ist nur durch Codeprüfung belegt.

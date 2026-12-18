@@ -12,6 +12,9 @@ const STATUS: Record<string, { dot: string; label: string }> = {
   good: { dot: 'bg-status-success', label: 'Erfolgreich' },
   failed: { dot: 'bg-destructive', label: 'Fehlgeschlagen' },
   unknown: { dot: 'bg-muted-foreground', label: 'Unbekannt' },
+  sending: { dot: 'bg-status-running', label: 'Wird gesendet' },
+  succeeded: { dot: 'bg-status-success', label: 'Zugestellt' },
+  cancelled: { dot: 'bg-muted-foreground', label: 'Abgebrochen' },
 }
 
 export function StatusBadge({ status }: { status: string }) {

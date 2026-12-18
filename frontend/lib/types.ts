@@ -289,3 +289,37 @@ export interface ReviewResult {
   error_quantity: number | null
   reviewed_at: string
 }
+
+/** Workerdiagnose aus `GET /productionorder/queue-status`; liest nicht von der PLC. */
+export interface QueueStatus {
+  worker_running: boolean
+  worker_phase: string
+  queue_size: number
+  current_order_id: string | null
+  last_order_id: string | null
+  last_completed_order_id: string | null
+  last_error: string | null
+}
+
+export interface WebhookEventTypeInfo {
+  type: string
+  description: string
+}
+
+export interface WebhookSubscription {
+  target_id: string
+  enabled: boolean
+  event_types: string[]
+}
+
+export type WebhookDeliveryState = 'pending' | 'sending' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface WebhookDelivery {
+  event_id: string
+  event_type: string
+  occurred_at: string
+  state: WebhookDeliveryState
+  attempt_count: number
+  last_http_status: number | null
+  last_error: string | null
+}

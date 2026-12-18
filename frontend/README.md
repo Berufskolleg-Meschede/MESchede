@@ -13,6 +13,10 @@ Im normalen Betrieb kommen die Auftragsdaten ausschließlich vom FastAPI-Backend
 
 Bei API-Ausfall bleiben letzte Daten mit Fehler-/Aktualitätshinweis sichtbar. Ohne erste Daten erscheinen unbekannte Werte; es gibt keinen automatischen Demodaten-Fallback. Ein Browserreload entfernt keine dauerhaft gespeicherten Reviews.
 
+## Vernetzung (ERP-Anbindung)
+
+`/integration` zeigt rein lesend die MES-Seite der ERP-Anbindung: ob Aufträge angenommen und gestartet werden können (Produktkatalog, Auftragsworker, SPS-Verbindung, Startsperre), die vom ERP übergebenen Fertigungsaufträge (`ERP-FA-*`) mit Eingang, beobachtetem Start/Ende und Mengen sowie den Zustand von SPS-Lagerbeobachtung, RabbitMQ-Ausgang/-Eingang und Webhooks. Die Seite aktualisiert sich alle 5 Sekunden; jeder Endpunkt meldet Ausfälle einzeln. Auftragsdaten laufen über `/api/mes/*` (`MES_BACKEND_URL`), RabbitMQ- und Webhookstatus über `/api/*` (`BACKEND_INTERNAL_URL`). Das MES protokolliert keine Abrufe des ERP; als letzter Kontakt gilt nur der Eingang des neuesten ERP-Auftrags. [Spec](../docs/specs/integration-debug-view.md).
+
 ## Aufträge manuell erfassen (Issue #30)
 
 Auf beiden Auftragsseiten öffnet **Neuer Auftrag** die gemeinsame Erfassung. Sie unterstützt mehrere Produktzeilen mit Menge, getrennte editierbare Vorschläge für Auftrag-ID und PLC-Auftragsnummer sowie eine editierbare Seriennummernstartnummer. Die Seriennummern laufen innerhalb dieses Auftrags über alle Zeilen hinweg fortlaufend. Datum und Uhrzeit kommen aus der Anlagenzeitzone; die Übertragung erfolgt ohne Zeitzonenoffset. Kundennummer ist optional; Priorität und Parameter sind unter **Weitere Angaben** editierbar.
