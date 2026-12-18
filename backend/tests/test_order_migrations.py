@@ -91,3 +91,24 @@ def test_merge_upgrades_either_existing_branch_without_losing_data(isolated_post
             assert connection.execute(text(
                 "SELECT quantity_delta FROM storage_outbox_event WHERE event_id='test-existing-event'"
             )).scalar_one() == 1
+
+
+def test_plc_storage_migration_keeps_pending_order_events(isolated_postgres_engine):
+    """Noch nicht zugestellte Auftragsereignisse bleiben nach der Umstellung auf PLC-Lagerereignisse erhalten."""
+    migrate(isolated_postgres_engine, 'webhooks_01')
+    with isolated_postgres_engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO storage_outbox_event (event_id,product_id,quantity_delta,created_at) "
+            "VALUES ('mes-order:alt:0',17,1,now())"
+        ))
+    migrate(isolated_postgres_engine, 'head')
+    with isolated_postgres_engine.begin() as connection:
+        row = connection.execute(text(
+            "SELECT event_type,product_id,quantity_delta,item,published_at FROM storage_outbox_event"
+        )).one()
+        assert tuple(row) == ('delta', 17, 1, None, None)
+        connection.execute(text(
+            "INSERT INTO storage_outbox_event (event_id,event_type,item,quantity_delta,quantity,created_at) "
+            "VALUES ('plc-storage:1','delta','deckel.blau',-3,4,now())"
+        ))
+        assert 'plc_storage_state' in inspect(connection).get_table_names()

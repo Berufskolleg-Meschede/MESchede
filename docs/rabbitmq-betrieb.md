@@ -58,7 +58,7 @@ RABBITMQ_STORAGE_DEAD_LETTER_QUEUE=storage.inbound.dead-letter
 
    Danach ist die Eingangsqueue leer, `inbound.last_message_at` ist gesetzt und `GET /storage/` zeigt Bestand 5 für den Artikel.
 3. Ungültige Testnachricht (z. B. `kein json`) senden. Sie liegt danach in der Dead-Letter-Queue mit dem Header `x-mes-reject-reason`, und `inbound.rejected_count` ist gestiegen.
-4. Nach einem abgeschlossenen Auftrag mit gutem Ergebnis liegt eine Nachricht in `storage`. `outbound.pending_count` geht auf `0` zurück.
+4. Nach dem ersten Start liegen in `storage` elf `snapshot`-Nachrichten (eine je Lagerplatz). Danach erzeugt jede Bestandsänderung an der Anlage (Gehäuse, Deckel, Hochregallager) eine `delta`-Nachricht. `plc_storage.last_observed_at` wird alle paar Sekunden aktualisiert, `outbound.pending_count` geht auf `0` zurück.
 
 ## 5. Betrieb
 

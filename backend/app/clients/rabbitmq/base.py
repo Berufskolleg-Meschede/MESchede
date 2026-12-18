@@ -42,29 +42,12 @@ class RabbitMQClient:
             self._channel.queue_declare(queue=self.queue_name, durable=True)
             self._channel.confirm_delivery()
 
-    def publish_storage_message(
-        self,
-        product_id: int,
-        quantity_delta: int,
-        message_id: str | None = None,
-        occurred_at: datetime | None = None,
-    ) -> None:
-        """Veröffentlicht eine Lagerbewegung (Format v1) und wartet auf die Broker-Bestätigung.
+    def publish_storage_event(self, payload: dict, message_id: str) -> None:
+        """Veröffentlicht eine Lagerbewegung als JSON und wartet auf die Broker-Bestätigung.
 
         Mit aktivierten Publisher-Confirms gibt pika ``None`` zurück und meldet eine
         fehlende Bestätigung ausschließlich über ``NackError``/``UnroutableError``.
         """
-        payload: dict = {
-            "product_id": product_id,
-            "quantity_delta": quantity_delta,
-            "event_type": "delta",
-        }
-        if message_id is not None:
-            payload["event_id"] = message_id
-        if occurred_at is not None:
-            if occurred_at.tzinfo is None:
-                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
-            payload["occurred_at"] = occurred_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         self._connect()
         self._channel.basic_publish(
             exchange="",

@@ -3,7 +3,6 @@
 from app.domain.order_run import OrderConflict, RunPhase
 from app.domain.plc_snapshot import PlcSnapshot
 from app.models.mes_order import MesOrderRecord
-from app.models.storage_outbox_event import StorageOutboxEvent
 from app.repositories.order_repository import OrderRepository
 from app.settings import OrderSettings
 
@@ -83,7 +82,6 @@ class ProductResultService:
             observations.pop(index, None)
         changed = False
         assumed = False
-        newly_good_units = []
         for unit in units:
             observation = observations.get(unit.queue_index)
             if observation is not None:
@@ -104,27 +102,17 @@ class ProductResultService:
                 raw_status, error_code = observation.raw_status, observation.error_code
             if unit.result is not None and result != unit.result:
                 raise OrderConflict("Ein bereits belegtes Produktresultat widerspricht der neuen Rückmeldung.")
-            previous_result = unit.result
             values = (result, raw_status, error_code)
             if (unit.result, unit.raw_status, unit.error_code) != values:
                 unit.result, unit.raw_status, unit.error_code = values
                 changed = True
-            if previous_result is None and result == "good":
-                newly_good_units.append(unit)
 
         self._check_manual_totals(run, state, units)
         manual_conflict = (
             run.review_required
             and run.review_reason == "Neue PLC-Ergebnisse widersprechen der manuellen Mengenbewertung."
         )
-        if not manual_conflict:
-            quantity_delta = 1 if order_type == "production" else -1
-            for unit in newly_good_units:
-                session.add(StorageOutboxEvent(
-                    event_id=f"mes-order:{run.id}:{unit.queue_index}",
-                    product_id=unit.product_id,
-                    quantity_delta=quantity_delta,
-                ))
+        # Lagerbewegungen meldet die PLC-Lagerbeobachtung (plc_storage_events), nicht der Auftrag.
         if units and not run.result_observed:
             run.result_observed = True
             changed = True

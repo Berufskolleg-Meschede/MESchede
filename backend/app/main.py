@@ -24,6 +24,7 @@ from app.routers.webhooks_router import router as webhooks_router
 from app.services import settings_service
 from app.services.analytics import mark_interrupted_runs_unknown
 from app.services.storage_snapshot import StorageSnapshotTrigger, snapshot_enabled
+from app.services.plc_storage_events import PlcStorageWatcher
 from app.settings import OrderSettings
 from app.webhook_settings import WebhookSettings
 from app.workers import production_queue, delivery_queue
@@ -81,6 +82,11 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
         if snapshot_enabled():
             snapshot_trigger = StorageSnapshotTrigger(gateway)
             host.on_plc_online = snapshot_trigger
+        if worker is None and os.getenv("OPC_UA_URL"):
+            host.storage_watcher = PlcStorageWatcher(
+                host.repository.engine, gateway,
+                interval_s=float(os.getenv("PLC_STORAGE_POLL_INTERVAL_S", "2")),
+            )
         await host.start()
         try:
             async with webhook_sender(webhooks):

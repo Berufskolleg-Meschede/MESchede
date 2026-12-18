@@ -44,6 +44,9 @@ class OrderWorkerHost:
         # Optionaler Rückruf, sobald die PLC (wieder) lesbar ist; z. B. für den Lager-Snapshot.
         self.on_plc_online: Callable[[], None] | None = None
         self._plc_online = False
+        # Optional: erkennt PLC-Lageränderungen; läuft nur mit Leadership, damit genau eine
+        # Instanz Änderungen meldet.
+        self.storage_watcher = None
 
     @property
     def running(self) -> bool:
@@ -104,6 +107,8 @@ class OrderWorkerHost:
                     await asyncio.sleep(self.settings.poll_interval_s)
                     continue
                 await self.leadership.assert_owned()
+                if self.storage_watcher is not None:
+                    await self.storage_watcher.tick()
                 now = asyncio.get_running_loop().time()
                 if now >= self._next_storage_outbox_attempt:
                     try:
