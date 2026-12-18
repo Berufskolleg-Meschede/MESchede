@@ -22,6 +22,14 @@ Ein eigener Benutzer für das MES (nicht `guest`) mit Rechten im verwendeten vho
 
 (Queue-Namen bei abweichender Konfiguration anpassen.)
 
+Das ERP holt sich die Lagerbewegungen selbst aus `storage` ab (Pull). Es braucht einen eigenen Benutzer, der nur lesen darf:
+
+- **configure:** `^$`
+- **write:** `^storage\.inbound$` (nur falls das ERP auch Bestände an das MES meldet, sonst `^$`)
+- **read:** `^storage$`
+
+Die Management-Oberfläche ist im Image `rabbitmq:*-management` enthalten (Port 15672); ein eigener Container ist dafür nicht nötig.
+
 ## 3. Konfiguration im MES-Backend (`backend/.env`)
 
 ```env

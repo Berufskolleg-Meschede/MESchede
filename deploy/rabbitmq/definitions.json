@@ -7,6 +7,14 @@
       "tags": [
         "administrator"
       ]
+    },
+    {
+      "name": "erp",
+      "password_hash": "7GuIRB57bqqtv4ErP0sNnKyH31gsBW8z+Focr6v7xNYu+LkF",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": [
+        "management"
+      ]
     }
   ],
   "vhosts": [
@@ -21,6 +29,13 @@
       "configure": ".*",
       "write": ".*",
       "read": ".*"
+    },
+    {
+      "user": "erp",
+      "vhost": "/",
+      "configure": "^$",
+      "write": "^storage\\.inbound$",
+      "read": "^storage$"
     }
   ],
   "queues": [
