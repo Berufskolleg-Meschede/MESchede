@@ -95,7 +95,9 @@ def test_http_review_without_note_is_idempotent_and_keeps_reservation(order_repo
 def test_injected_app_lifespan_works_without_live_plc(order_repository,order_payload):
     seed_catalog(order_repository)
     gateway = SimulatedGateway()
-    host = OrderWorkerHost(order_repository,gateway,OrderSettings(),FakeLeadership())
+    leadership = FakeLeadership()
+    leadership.owned = False
+    host = OrderWorkerHost(order_repository, gateway, OrderSettings(), leadership)
     with TestClient(create_app(host)) as client:
         response = client.post('/deliveryorder/',json=order_payload().model_dump(mode='json'))
         assert response.status_code == 202

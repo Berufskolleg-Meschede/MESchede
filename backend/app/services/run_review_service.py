@@ -32,6 +32,7 @@ class RunReviewService:
                 raise OrderConflict("Dieser Lauf benötigt keine manuelle Prüfung.")
             units = self.repository.load_units(session, run_id)
             self._validate_quantities(request, units)
+            previous_phase = run.phase
             run.manual_good_quantity = request.good_quantity
             run.manual_error_quantity = request.error_quantity
             run.has_manual_review = True
@@ -46,6 +47,7 @@ class RunReviewService:
                 reviewed_at=self.repository.clock(), request_payload=payload,
             )
             session.add(record)
+            self.repository.record_status_change(session, run, previous_phase)
             return self._view(record)
 
     def _validate_quantities(self, request: ReviewRequest, units: list) -> None:

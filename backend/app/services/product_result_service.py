@@ -26,6 +26,7 @@ class ProductResultService:
                 raise OrderConflict("Die PLC-Rückmeldung gehört nicht eindeutig zum reservierten Lauf.")
             if snapshot.status not in {0, 1, 5}:
                 raise OrderConflict("Der PLC-Laufstatus ist nicht zugeordnet. Bitte den Lauf prüfen.")
+            previous_phase = run.phase
             self._observe_phase(run, snapshot)
             if snapshot.status == 5:
                 manual_conflict = self._observe_results(
@@ -48,6 +49,7 @@ class ProductResultService:
                 run.phase_changed_at = self.repository.clock()
                 run.version += 1
                 state.blocked_reason = "Ein Lauf muss geprüft werden." if self.repository._has_reviews(session) else None
+            self.repository.record_status_change(session, run, previous_phase, order)
             return not run.review_required
 
     def _observe_phase(self, run, snapshot: PlcSnapshot) -> None:
