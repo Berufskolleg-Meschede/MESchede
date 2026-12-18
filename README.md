@@ -175,6 +175,12 @@ RabbitMQ is an optional ERP integration. The production broker is operated exter
 
 PLC result semantics must be confirmed before interpreting quantities as measured production quality. Unknown PLC product result codes are not verified measurements; review the configuration and PLC integration guide before enabling a result mapping.
 
+## Outbound order webhooks
+
+Approved ERP receivers can subscribe to `order.created` and `order.status_changed` for production and delivery orders. The status matches the dashboard. Preparation starts `in_progress`, and the observed PLC completion starts `completed`. The ERP consumes stock movements directly from RabbitMQ.
+
+Set `MES_WEBHOOK_TARGETS` to a JSON object keyed by receiver ID with an HTTPS `url` and a `whsec_` signing `secret` for each entry. Set `MES_WEBHOOK_CA_FILE` for an internal CA if needed. Inside the isolated network, open the `webhooks` endpoints in Swagger (`/docs`) and submit the example for `PUT /webhooks/subscriptions/{target_id}` using a configured receiver ID. PostgreSQL retains the queue across restarts. Receivers verify the signature and deduplicate using `webhook-id`. See the [event contract and setup](docs/specs/issue-92-webhooks.md).
+
 ## Contributing
 
 Use feature branches and pull requests against `main`. Keep documentation in English and update the Wiki when application behavior, configuration, API contracts, or deployment changes. See the Wiki's [Contributing](https://github.com/Berufskolleg-Meschede/MESchede/wiki/Contributing) page and the repository's `Harness/AGENTS.md` for the project workflow.

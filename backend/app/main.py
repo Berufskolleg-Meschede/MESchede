@@ -15,29 +15,35 @@ from app.clients.plc_order_gateway import PlcOrderGateway
 from app.clients.plc_storage_gateway import PlcStorageGateway
 from app.db.db import async_session_factory
 from app.repositories.order_repository import OrderRepository
+from app.repositories.webhook_repository import WebhookRepository
 from app.routers import storage_router, productionorders_router, deliveryorders_router, orders_router, settings_router
 from app.routers.analytics_router import router as analytics_router
 from app.routers.plc_storage_router import router as plc_storage_router
 from app.routers.storage_snapshot_router import router as storage_snapshot_router
+from app.routers.webhooks_router import router as webhooks_router
 from app.services import settings_service
 from app.services.analytics import mark_interrupted_runs_unknown
 from app.services.storage_snapshot import StorageSnapshotTrigger, snapshot_enabled
 from app.settings import OrderSettings
+from app.webhook_settings import WebhookSettings
 from app.workers import production_queue, delivery_queue
 from app.workers.order_worker_host import OrderWorkerHost
 from app.workers.storage_consumer import start_storage_consumer, stop_storage_consumer
+from app.workers.webhook_sender import webhook_sender
 
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("opcua").setLevel(logging.WARNING)
 
 
-def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorageGateway | None = None) -> FastAPI:
+def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorageGateway | None = None,
+               webhook_settings: WebhookSettings | None = None) -> FastAPI:
     """Erlaubt isolierte Testabhängigkeiten ohne eine echte PLC-Verbindung."""
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         """Setzt Services zusammen und beendet den Worker nach auslaufendem I/O."""
+        webhook_config = webhook_settings if webhook_settings is not None else WebhookSettings.from_environment()
         host = worker
         if host is None:
             from app.db.session import engine
@@ -58,6 +64,9 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
                 settings,
                 catalog_gateway=PlcOrderGateway(os.getenv("OPC_UA_URL", ""), settings_provider=settings_service.get_current_settings),
             )
+        webhooks = WebhookRepository(host.repository.engine, webhook_config)
+        host.repository.webhooks = webhooks if webhook_config.targets else None
+        application.state.webhooks = webhooks
         application.state.order_worker = host
         production_queue.bind_worker(host)
         delivery_queue.bind_worker(host)
@@ -74,7 +83,8 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
             host.on_plc_online = snapshot_trigger
         await host.start()
         try:
-            yield
+            async with webhook_sender(webhooks):
+                yield
         finally:
             await host.stop()
             if snapshot_trigger is not None:
@@ -98,7 +108,7 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
     for router in (
         storage_router.router, productionorders_router.router,
         deliveryorders_router.router, orders_router.router, settings_router.router,
-        analytics_router, plc_storage_router, storage_snapshot_router,
+        analytics_router, plc_storage_router, storage_snapshot_router, webhooks_router,
     ):
         application.include_router(router)
     return application

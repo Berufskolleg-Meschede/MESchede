@@ -18,6 +18,7 @@ from app.models.order_run_record import OrderRunRecord
 from app.models.plc_source_state_record import PlcSourceStateRecord
 from app.models.product_unit_record import ProductUnitRecord
 from app.models.run_review_record import RunReviewRecord
+from app.repositories.webhook_repository import WebhookRepository
 
 
 def utc_now() -> datetime:
@@ -46,10 +47,12 @@ class OrderSnapshot:
 class OrderRepository:
     """Bündelt Transaktionen; Sessions verlassen ihren Ausführungs-Thread nicht."""
 
-    def __init__(self, engine: Engine, clock: Callable[[], datetime] = utc_now) -> None:
+    def __init__(self, engine: Engine, clock: Callable[[], datetime] = utc_now,
+                 webhooks: WebhookRepository | None = None) -> None:
         """Übernimmt Engine und austauschbare Uhr ohne globale Session."""
         self.engine = engine
         self.clock = clock
+        self.webhooks = webhooks
 
     @contextmanager
     def transaction(self) -> Iterator[Session]:
@@ -117,6 +120,8 @@ class OrderRepository:
             session.flush()
             units = self._create_units(run.id, payload)
             session.add_all(units)
+            if self.webhooks is not None:
+                self.webhooks.record_order_event(session, order, run, order.accepted_at)
             return StoredOrder(order, run, tuple(units))
 
     def suggest_identifiers(self, kind: OrderType) -> tuple[str, int | None]:
@@ -345,8 +350,10 @@ class OrderRepository:
             if pair is None:
                 return None
             order, run = pair
+            previous_phase = run.phase
             self.change_phase(run, RunPhase.PREPARING)
             state.active_run_id = run.id
+            self.record_status_change(session, run, previous_phase, order)
             return StoredOrder(order, run, tuple(self.load_units(session, run.id)))
 
     def _has_reviews(self, session: Session) -> bool:
@@ -367,14 +374,33 @@ class OrderRepository:
         """Persistiert einen belegten Übergang vor dem nächsten Nebeneffekt."""
         with self.transaction() as session:
             self.lock_state(session)
-            self.change_phase(self.load_run(session, run_id), phase)
+            run = self.load_run(session, run_id)
+            previous_phase = run.phase
+            self.change_phase(run, phase)
+            self.record_status_change(session, run, previous_phase)
+
+    def record_status_change(self, session: Session, run: OrderRunRecord, previous_phase: str,
+                             order: MesOrderRecord | None = None) -> None:
+        """Publiziert nur den finalen fachlichen Übergang der aktuellen Transaktion."""
+        if self.webhooks is None or previous_phase == run.phase:
+            return
+        previous_status = OrderRun(RunPhase(previous_phase)).status
+        if previous_status == OrderRun(RunPhase(run.phase)).status:
+            return
+        if order is None:
+            order = session.get(MesOrderRecord, run.order_ref)
+        if order is None:
+            raise OrderConflict("Der Auftrag zum Lauf wurde nicht gefunden.")
+        self.webhooks.record_order_event(session, order, run, self.clock(), previous_status)
 
     def require_review(self, run_id: str, reason: str) -> None:
         """Erhält die Laufreservierung und sperrt beide Auftragsarten dauerhaft."""
         with self.transaction() as session:
             state = self.lock_state(session)
             run = self.load_run(session, run_id)
+            previous_phase = run.phase
             self.mark_review(run, state, reason)
+            self.record_status_change(session, run, previous_phase)
 
     def mark_review(self, run: OrderRunRecord, state: DispatchStateRecord, reason: str) -> None:
         """Markiert Unsicherheit atomar zusammen mit neu belegten Produktresultaten."""
@@ -422,8 +448,10 @@ class OrderRepository:
             run = self.load_run(session, run_id)
             if state.active_run_id != run_id or run.phase != RunPhase.PREPARING.value:
                 raise OrderConflict("Die Vorbereitung kann nicht ohne belegten Zustand zurückgestellt werden.")
+            previous_phase = run.phase
             self.change_phase(run, RunPhase.QUEUED)
             state.active_run_id = None
+            self.record_status_change(session, run, previous_phase)
 
     def source_failure(self, kind: OrderType, reason: str) -> None:
         """Bewahrt den letzten Erfolgszeitpunkt auch nach einem Verbindungsfehler."""

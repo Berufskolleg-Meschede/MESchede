@@ -2,7 +2,6 @@
 
 import asyncio
 from concurrent.futures import CancelledError as RequestCancelled
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -34,7 +33,7 @@ def _make_lager_tree(lager_gehaeuse="LagerGehaeuse", deckel_1="MagazinDeckel_1",
         _make_mock_node("StueckzahlPfefferSilber", value=5),
         _make_mock_node("StueckzahlPfefferSchwarz", value=6),
     ]
-    database = MagicMock()
+    database = _make_mock_node("DB_MES_Schnittstelle")
     database.get_children.return_value = [gehaeuse, deckel1, deckel2, produkte]
     return database
 
