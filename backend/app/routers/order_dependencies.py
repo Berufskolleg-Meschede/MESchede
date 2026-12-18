@@ -21,6 +21,13 @@ def get_order_worker(request: Request) -> OrderWorkerHost:
     return worker
 
 
+async def delete_queued_order(worker: OrderWorkerHost, kind: OrderType, order_id: str, run_id: str) -> None:
+    """Gibt die Löschfunktion nur in ausdrücklich aktivierten Testumgebungen frei."""
+    if not worker.settings.queue_debug_delete_enabled:
+        raise HTTPException(404, "Das Löschen wartender Aufträge ist deaktiviert.")
+    await execute_order_operation(lambda: worker.repository.delete_queued(kind, order_id, run_id))
+
+
 async def execute_order_operation(operation):
     """Führt synchronen DB-Zugriff außerhalb des Eventloops mit fachlicher Fehlerzuordnung aus."""
     try:
@@ -42,7 +49,6 @@ async def admit_order(worker: OrderWorkerHost, kind: OrderType, payload: OrderPa
     if not worker.running:
         raise HTTPException(503, "Der Auftragsworker ist nicht gestartet. Bitte den Backendstatus prüfen.")
     existing = await execute_order_operation(lambda: worker.repository.order_detail(kind, payload.order_id))
-    validate = None
     if existing is None:
         try:
             snapshot = await worker.input_service.catalog(kind)
@@ -51,5 +57,9 @@ async def admit_order(worker: OrderWorkerHost, kind: OrderType, payload: OrderPa
         except SQLAlchemyError as error:
             raise HTTPException(503, "Der Produktkatalog ist derzeit nicht lesbar. Bitte die Datenbank prüfen.") from error
         validate = lambda candidate: worker.input_service.validate(candidate, snapshot)
+    else:
+        def validate(_candidate: OrderPayload) -> None:
+            # Der Auftrag kann zwischen Idempotenzprüfung und Annahmetransaktion gelöscht worden sein.
+            raise OrderConflict("Der Auftrag wurde zwischenzeitlich gelöscht. Bitte die Annahme erneut anfragen.")
     admission = OrderAdmissionService(worker.repository)
     return await execute_order_operation(lambda: admission.accept(kind, payload, validate))

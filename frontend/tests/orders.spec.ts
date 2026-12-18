@@ -10,6 +10,7 @@ for (const [kind, title] of [['production', 'Fertigungsaufträge'], ['delivery',
     await page.goto(kind === 'production' ? '/production-orders' : '/delivery-orders')
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Wartende MES-Aufträge' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /aus Warteschlange löschen/ })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Produktqueue dieses Laufs' })).toBeVisible()
     await expect(page.getByText('Laufprüfung erforderlich · neue Starts gesperrt')).toBeVisible()
     await page.reload()
@@ -18,7 +19,61 @@ for (const [kind, title] of [['production', 'Fertigungsaufträge'], ['delivery',
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`${kind}.png`), fullPage: true })
   })
+
+  test(`${kind}: Debug-Löschung bestätigt nur den ausgewählten wartenden Auftrag`, async ({ page }) => {
+    const data = pageData(kind)
+    data.queue_debug_delete_enabled = true
+    data.refresh_interval_s = 60
+    const target = data.waiting[0]
+    const prefix = kind === 'production' ? 'productionorder' : 'deliveryorder'
+    const requests: URL[] = []
+    await page.route(`**/api/mes/${prefix}/**`, async route => {
+      if (route.request().method() !== 'DELETE') {
+        return route.fulfill({ json: data })
+      }
+      requests.push(new URL(route.request().url()))
+      data.waiting = []
+      data.orders = data.active
+      data.total = 1
+      data.filtered_total = 1
+      data.summary.pending = 0
+      return route.fulfill({ status: 204 })
+    })
+
+    await page.goto(kind === 'production' ? '/production-orders' : '/delivery-orders')
+    const trigger = page.getByRole('button', { name: 'Auftrag #0002 aus Warteschlange löschen' })
+    await expect(page.getByRole('button', { name: /aus Warteschlange löschen/ })).toHaveCount(1)
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: 'Wartenden Auftrag löschen?' })
+    await expect(dialog.getByRole('button', { name: 'Abbrechen' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+    expect(requests).toHaveLength(0)
+
+    await trigger.click()
+    await dialog.getByRole('button', { name: 'Auftrag löschen' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText('Auftrag #0002 wurde aus der Warteschlange gelöscht.')).toBeVisible()
+    await expect(page.getByText('1 dauerhaft gespeicherte Aufträge')).toBeVisible()
+    await expect(page.getByText('Keine wartenden Aufträge.')).toBeVisible()
+    expect(requests).toHaveLength(1)
+    expect(requests[0].pathname).toBe(`/api/mes/${prefix}/${target.order_id}`)
+    expect(requests[0].searchParams.get('run_id')).toBe(target.run_id)
+  })
 }
+
+test('Debug-Löschung zeigt einen inzwischen reservierten Auftrag als Konflikt', async ({ page }) => {
+  const data = pageData('production')
+  data.queue_debug_delete_enabled = true
+  await page.route('**/api/mes/productionorder/**', route => route.request().method() === 'DELETE'
+    ? route.fulfill({ status: 409, json: { detail: 'Der Auftrag wurde inzwischen reserviert.' } })
+    : route.fulfill({ json: data }))
+  await page.goto('/production-orders')
+  await page.getByRole('button', { name: 'Auftrag #0002 aus Warteschlange löschen' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Wartenden Auftrag löschen?' })
+  await dialog.getByRole('button', { name: 'Auftrag löschen' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Der Auftrag wurde inzwischen reserviert.')
+})
 
 test('Dashboard kombiniert beide Bereiche und bleibt lesend', async ({ page }, testInfo) => {
   await page.route('**/api/mes/orders/overview', route => route.fulfill({ json: overview() }))

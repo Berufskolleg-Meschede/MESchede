@@ -23,6 +23,7 @@ class OrderSettings:
     plant_timezone: str = "Europe/Berlin"
     catalog_refresh_interval_s: float = 30.0
     catalog_stale_after_s: float = 300.0
+    queue_debug_delete_enabled: bool = False
 
     def __post_init__(self) -> None:
         """Verhindert unbrauchbare Intervalle und unbelegte Ergebniscodes."""
@@ -60,4 +61,5 @@ class OrderSettings:
             plant_timezone=os.getenv("ORDER_PLANT_TIMEZONE", "Europe/Berlin"),
             catalog_refresh_interval_s=float(os.getenv("PRODUCT_CATALOG_REFRESH_INTERVAL_S", "30")),
             catalog_stale_after_s=float(os.getenv("PRODUCT_CATALOG_STALE_AFTER_S", "300")),
+            queue_debug_delete_enabled=os.getenv("ORDER_QUEUE_DEBUG_DELETE", "false").lower() == "true",
         )

@@ -258,6 +258,7 @@ export interface OrderPageData {
   source: SourceStatus
   refresh_interval_s: number
   stale_after_s: number
+  queue_debug_delete_enabled?: boolean
 }
 
 export interface OrderOverview {

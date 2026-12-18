@@ -14,3 +14,15 @@ test('Proxy erhält Pfad, Query, Reviewinhalt und Konfliktstatus', async ({ requ
   expect(review.headers()['cache-control']).toBe('no-store')
   expect((await request.get('/api/mes/unrelated')).status()).toBe(404)
 })
+
+test('Proxy leitet Debug-Löschung mit kodierter Auftrags- und Lauf-ID weiter', async ({ request }) => {
+  const id = encodeURIComponent('Debug / Auftrag #1')
+  const response = await request.delete(`/api/mes/deliveryorder/${id}?run_id=test-run`)
+  expect(response.status()).toBe(200)
+  expect(await response.json()).toMatchObject({
+    method: 'DELETE', path: `/deliveryorder/${id}`, search: '?run_id=test-run', body: null,
+  })
+  const noContent = await request.delete(`/api/mes/productionorder/${id}?run_id=test-run&response_status=204`)
+  expect(noContent.status()).toBe(204)
+  expect(await noContent.text()).toBe('')
+})

@@ -16,7 +16,7 @@ export class OrderApiClient {
     private readonly transport: typeof fetch = (...args) => fetch(...args),
   ) {}
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private async fetchResponse(path: string, options: RequestInit = {}): Promise<Response> {
     const response = await this.transport(`${this.baseUrl}${path}`, {
       ...options,
       headers: { 'Content-Type': 'application/json', ...options.headers },
@@ -30,6 +30,11 @@ export class OrderApiClient {
         'Die Auftragsdaten konnten nicht geladen werden. Bitte erneut versuchen.'
       throw new OrderApiError(detail, response.status, fields)
     }
+    return response
+  }
+
+  private async request<T>(path: string, options?: RequestInit): Promise<T> {
+    const response = await this.fetchResponse(path, options)
     return response.json()
   }
 
@@ -51,6 +56,12 @@ export class OrderApiClient {
 
   detail(type: OrderType, orderId: string, signal?: AbortSignal): Promise<OrderDetailView> {
     return this.request(`/${type === 'production' ? 'productionorder' : 'deliveryorder'}/${encodeURIComponent(orderId)}`, { signal })
+  }
+
+  async deleteQueued(type: OrderType, orderId: string, runId: string): Promise<void> {
+    const resource = type === 'production' ? 'productionorder' : 'deliveryorder'
+    const query = new URLSearchParams({ run_id: runId })
+    await this.fetchResponse(`/${resource}/${encodeURIComponent(orderId)}?${query}`, { method: 'DELETE' })
   }
 
   inputContext(type: OrderType, signal?: AbortSignal): Promise<OrderInputContext> {

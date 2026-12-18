@@ -103,6 +103,7 @@ export const api = {
     orderApi.list(type, options, signal),
   overview: (signal?: AbortSignal): Promise<OrderOverview> => orderApi.overview(signal),
   detail: (type: RunOrderType, orderId: string, signal?: AbortSignal) => orderApi.detail(type, orderId, signal),
+  deleteQueued: (type: RunOrderType, orderId: string, runId: string) => orderApi.deleteQueued(type, orderId, runId),
   inputContext: (type: RunOrderType, signal?: AbortSignal) => orderApi.inputContext(type, signal),
   synchronizeCatalog: (type: RunOrderType) => orderApi.synchronizeCatalog(type),
   createOrder: (type: RunOrderType, data: OrderPayload) => orderApi.create(type, data),
