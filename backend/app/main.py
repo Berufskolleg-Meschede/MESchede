@@ -19,9 +19,11 @@ from app.repositories.webhook_repository import WebhookRepository
 from app.routers import storage_router, productionorders_router, deliveryorders_router, orders_router, settings_router
 from app.routers.analytics_router import router as analytics_router
 from app.routers.plc_storage_router import router as plc_storage_router
+from app.routers.storage_snapshot_router import router as storage_snapshot_router
 from app.routers.webhooks_router import router as webhooks_router
 from app.services import settings_service
 from app.services.analytics import mark_interrupted_runs_unknown
+from app.services.storage_snapshot import StorageSnapshotTrigger, snapshot_enabled
 from app.settings import OrderSettings
 from app.webhook_settings import WebhookSettings
 from app.workers import production_queue, delivery_queue
@@ -75,12 +77,18 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
                 os.getenv("OPC_UA_URL", ""), settings_provider=settings_service.get_current_settings,
             )
         application.state.plc_storage_gateway = gateway
+        snapshot_trigger = None
+        if snapshot_enabled():
+            snapshot_trigger = StorageSnapshotTrigger(gateway)
+            host.on_plc_online = snapshot_trigger
         await host.start()
         try:
             async with webhook_sender(webhooks):
                 yield
         finally:
             await host.stop()
+            if snapshot_trigger is not None:
+                await snapshot_trigger.stop()
             await gateway.close()
             stop_storage_consumer()
 
@@ -100,7 +108,7 @@ def create_app(worker: OrderWorkerHost | None = None, storage_gateway: PlcStorag
     for router in (
         storage_router.router, productionorders_router.router,
         deliveryorders_router.router, orders_router.router, settings_router.router,
-        analytics_router, plc_storage_router, webhooks_router,
+        analytics_router, plc_storage_router, storage_snapshot_router, webhooks_router,
     ):
         application.include_router(router)
     return application

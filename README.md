@@ -45,6 +45,7 @@ The backend serves interactive OpenAPI documentation at `/docs`.
 |---|---|---|
 | PLC inventory | `GET /plc-storage/` | Live storage snapshot from the PLC. |
 | Legacy inventory | `/storage/` | Database-backed stock and inbound RabbitMQ consumer status. |
+| Stock snapshot | `POST /storage/snapshot` | Reads the PLC product storage and publishes it to RabbitMQ for the ERP (see below). |
 | Production and delivery | `/productionorder/`, `/deliveryorder/` | List, inspect, and admit orders; read queue diagnostics. |
 | Shared order operations | `/orders/overview`, `/orders/input-context`, `/orders/catalog/sync`, `/orders/runs/{run_id}/reviews` | Dashboard data, order preparation, catalog refresh, and manual run review. |
 | Settings | `GET/PUT /settings/` | Read and update configured PLC node names and polling interval. |
@@ -158,6 +159,13 @@ RabbitMQ is an optional ERP integration. The production broker is operated exter
   ```json
   {"event_id": "mes-order:<run_id>:<queue_index>", "event_type": "delta",
    "product_id": 12, "quantity_delta": 1, "occurred_at": "2026-12-18T09:15:02.123Z"}
+  ```
+
+- **Stock snapshot (outbound, same queue):** A receiver that only sees deltas has no starting stock. The MES therefore publishes the PLC product storage once as six `snapshot` messages (one per product, ids 1-6, `quantity` instead of `quantity_delta`, `occurred_at` = PLC read time). It is **not** published periodically, only (1) at start and whenever the PLC becomes readable again, (2) on request via `POST /storage/snapshot`. Triggered publications retry up to 10 times, 15 s apart; without `RABBITMQ_URL` nothing is triggered and the endpoint answers `503`. Receivers apply a snapshot only if it is not older than the last one and ignore deltas that are not newer than it. Spec: [docs/specs/rabbitmq-lagersnapshot.md](docs/specs/rabbitmq-lagersnapshot.md).
+
+  ```json
+  {"event_type": "snapshot", "event_id": "snapshot-<publication>-<product_id>",
+   "product_id": 1, "quantity": 4, "occurred_at": "2026-12-18T09:00:00Z"}
   ```
 
 - **Inbound (`RABBITMQ_STORAGE_INBOUND_QUEUE`):** Disabled until set to a dedicated, already existing queue; never `storage`. Accepts `snapshot` and `delta` events and applies them idempotently by `event_id`. Invalid messages and unknown `product_id`s are moved to the dead-letter queue (`RABBITMQ_STORAGE_DEAD_LETTER_QUEUE`, default `<inbound>.dead-letter`) with the header `x-mes-reject-reason`. Database outages do not drop messages; they are redelivered.
