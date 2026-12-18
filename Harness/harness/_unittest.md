@@ -331,3 +331,14 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Prüft:** 404 ohne Speichern für unbekannte Artikel beim Anlegen und Ändern, unverändertes Anlegen für vorhandene Artikel, 409 mit Rollback bei doppeltem Bestand.
 - **Ausführung:** `DATABASE_URL=… python -m pytest tests/test_storage_api.py`: 4 bestanden; ohne die Korrektur schlagen 3 der 4 Tests fehl. Vollständige Backendregression: 151 bestanden, 69 übersprungen (PostgreSQL-Opt-in), 1 Bestandsfehler `test_storage_consumer.py::test_message_id_can_supply_missing_event_id`, der auf `main` identisch auftritt.
 - **Hinweis:** Die Tests nutzen eine Fake-Sitzung; der echte Fremdschlüssel wurde zusätzlich in der lokalen Produktionssimulation reproduziert.
+
+## I93 – OPC-UA-Blockzugriffe und Schreibreihenfolge
+
+- **Spec:** [Blockweises Lesen und Schreiben](../../docs/specs/issue-93-opc-ua-block-access.md)
+- **Akzeptanzkriterien:** AC-01 bis AC-07
+- **State:** Passed
+- **Testdateien:** `backend/tests/test_opc_ua_client.py`, `backend/tests/test_plc_order_gateway.py`, `backend/tests/test_plc_storage_gateway.py`, `backend/tests/test_order_input.py`
+- **Neue Tests:** `test_browse_caches_children_from_all_pages`, `test_server_limits_are_applied_independently_for_reads_and_writes`, `test_explicit_over_limit_rejection_shrinks_only_unprocessed_write_batch`, `test_unconfirmed_data_write_is_never_retried_or_followed_by_start`, `test_read_batch_distinguishes_optional_bad_status_from_required_value`, `test_stale_node_is_resolved_again_for_reads_but_writes_are_not_repeated`.
+- **Prüft:** Wiederverwendung des Browse-Ergebnisses, getrennte Serverlimits, verkleinerte Blöcke nach eindeutiger Ablehnung, Startausschluss bei unbestätigten Schreibzugriffen und erneute Auflösung bei rein lesenden Zugriffen.
+- **Ausführung:** `python3 -m pytest -q -rs --tb=short` im Backend mit isoliertem PostgreSQL und RabbitMQ. 252 bestanden.
+- **Anlagenabnahme:** AC-08 misst den Zeitgewinn am lokalen Server. Die Prüfung der Ziel-SPS steht aus.

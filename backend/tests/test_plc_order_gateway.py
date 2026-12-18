@@ -5,11 +5,12 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
+from opcua import ua
 
 from app.clients.plc_order_gateway import PlcOrderGateway
 from app.domain.order_run import OrderType
 from app.models.settings import Settings
-from tests.test_opc_ua_client import _make_client, _make_order_tree
+from tests.test_opc_ua_client import _make_client, _make_mock_node, _make_order_tree
 
 
 @pytest.fixture
@@ -20,8 +21,10 @@ def gateway_tree():
     root, header, content, products = _make_order_tree(True)
     header[0].get_value.return_value = 1
     content[1].get_value.return_value = 2
-    client.read_status_mes = MagicMock(return_value=5)
-    client.read_auftragssteuerung = MagicMock(return_value=1)
+    feedback = _make_mock_node("Feedback")
+    feedback.get_children.return_value = [_make_mock_node("StatusMES", value=5)]
+    root.get_children.return_value.append(feedback)
+    header[-1].get_value.return_value = 1
     gateway.client = client
     gateway.roots = {kind:root for kind in OrderType}
     gateway.root_names = ('MESAuftragProduktion', 'MESAuftragKommissionieren', 'DB_MES_Schnittstelle')
@@ -32,10 +35,27 @@ def gateway_tree():
 
 
 def test_changed_feedback_during_snapshot_is_rejected(gateway_tree):
-    gateway,client,*_ = gateway_tree
-    client.read_status_mes.side_effect = [1,5]
+    gateway, _, root, *_ = gateway_tree
+    status, = root.get_children.return_value[-1].get_children.return_value
+    status.get_value.side_effect = [1, 5]
     with pytest.raises(ValueError,match='änderte sich'):
         asyncio.run(gateway.read(OrderType.PRODUCTION))
+
+
+def test_stale_node_is_resolved_again_for_reads_but_writes_are_not_repeated():
+    gateway = PlcOrderGateway("unused-test-url")
+    gateway._disconnect = MagicMock()
+    read = MagicMock(side_effect=[ua.uaerrors.BadNodeIdUnknown(), "fresh"])
+    write = MagicMock(side_effect=ua.uaerrors.BadNodeIdInvalid)
+    try:
+        assert asyncio.run(gateway._invoke(read, retry_read=True)) == "fresh"
+        assert read.call_count == 2
+        with pytest.raises(ua.uaerrors.BadNodeIdInvalid):
+            asyncio.run(gateway._invoke(write))
+        write.assert_called_once()
+        assert gateway._disconnect.call_count == 2
+    finally:
+        asyncio.run(gateway.close())
 
 
 def test_reset_clears_inputs_then_count_then_command(gateway_tree):
