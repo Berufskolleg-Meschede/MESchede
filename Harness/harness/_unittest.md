@@ -332,6 +332,16 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Ausführung:** `DATABASE_URL=… python -m pytest tests/test_storage_api.py`: 4 bestanden; ohne die Korrektur schlagen 3 der 4 Tests fehl. Vollständige Backendregression: 151 bestanden, 69 übersprungen (PostgreSQL-Opt-in), 1 Bestandsfehler `test_storage_consumer.py::test_message_id_can_supply_missing_event_id`, der auf `main` identisch auftritt.
 - **Hinweis:** Die Tests nutzen eine Fake-Sitzung; der echte Fremdschlüssel wurde zusätzlich in der lokalen Produktionssimulation reproduziert.
 
+## I92 – Ausgehende Auftragsereignisse
+
+- **Spec:** `../../docs/specs/issue-92-webhooks.md`
+- **Akzeptanzkriterien:** WH-01 bis WH-04.
+- **State:** Passed
+- **Testdateien:** `backend/tests/test_webhooks.py`, `backend/tests/test_order_migrations.py`.
+- **Tests:** `test_webhook_api_admission_filtering_and_dashboard_status`, `test_rollback_and_review_transitions`, `test_claim_expiry_retry_and_deactivation`, `test_retry_limit_preserves_the_order`, `test_sender_uses_standard_signature_and_never_follows_redirects`, `test_sender_retries_on_timeout`, `test_configuration_validates_fixed_https_targets`, `test_app_lifecycle_sends_order_events` und die Migrationstests.
+- **Prüft:** Registrierung ohne Token, Ereignisfilter, transaktionale Erzeugung, Rollback, Statusübergänge für beide Auftragsarten, Reservierung mit konkurrierenden Workern, begrenzte Wiederholung, Deaktivierung, Signatur, HTTPS-Konfiguration und Hintergrundtask.
+- **Ausführung:** `python -m pytest -q --tb=short` im Backendverzeichnis nach dem Rebase auf `main` (`0c5bf0f`). 255 Tests bestanden gegen isoliertes PostgreSQL und RabbitMQ. Der HTTP-Empfänger war simuliert.
+
 ## I93 – OPC-UA-Blockzugriffe und Schreibreihenfolge
 
 - **Spec:** [Blockweises Lesen und Schreiben](../../docs/specs/issue-93-opc-ua-block-access.md)
