@@ -109,6 +109,7 @@ The stylesheet also contains light-theme fallback tokens. A complete light-theme
 | `/production-orders` | Fertigungsaufträge | Production order management |
 | `/delivery-orders` | Lieferaufträge | Delivery order management |
 | `/analytics` | Analysen | Observed production and delivery runs, quantities, and durations |
+| `/integration` | Vernetzung | Read-only ERP integration view: readiness, orders received from the ERP, outbound RabbitMQ and webhook messages |
 
 The dashboard page title is **Betriebsübersicht**. The brand is **MESchede**, with a small **MES** descriptor and **Berufskolleg Meschede** below it.
 
@@ -138,6 +139,17 @@ The current **Geplante Stückzahlen** section sums quantities from all productio
 The analytics page lists persisted production and delivery runs separately and filters them by date range and order type. Show planned and actual quantities in distinct columns. Compute processed units from confirmed good plus defective results only; if either result is unknown, display the result as unknown. Never substitute planned quantity for produced quantity. Derive elapsed duration from observed start and end timestamps only. For a run that has an observed start but no end, show an explicitly provisional duration; without a start observation, show duration as unknown.
 
 Quantity bars are thin, static, and subdued (`#98aaa0` on a secondary surface). Visible article names and quantities must communicate the data without requiring the bars. Do not add donuts, gauges, or animated charts merely to decorate the dashboard.
+
+## Integration view
+
+The **Vernetzung** page (`/integration`) is a read-only diagnostic view of the ERP integration from the MES side. Spec: `../../docs/specs/integration-debug-view.md`.
+
+- Order content by diagnostic value: a one-line overall result first (**ERP-Anbindung bereit / eingeschränkt / gestört**, or **MES-Backend nicht erreichbar**), then the individual checks, then the ERP orders, then outbound messages.
+- Each check shows a label, a state (**In Ordnung**, **Warnung**, **Störung**, **Unbekannt**, **Hinweis**) with the same 6 px dot pattern as status badges, and the backend's reason verbatim. Long technical messages wrap instead of being truncated.
+- Only orders with the ERP prefix `ERP-FA-` are listed, newest arrival first. The latest arrival is the prominent value. Observed start and end show the delay after arrival and the run duration; unobserved times stay `—`.
+- The page states that the MES does not log ERP requests and that the latest arrival only approximates the last ERP contact. Do not present it as a heartbeat.
+- Every endpoint is loaded and reported separately. A failed endpoint shows its own error, keeps its last loaded data visible, and never turns into confirmed zero values. A missing webhook API (404) reads **Nicht verfügbar**; an empty target list reads **Nicht konfiguriert**.
+- The page refreshes every 5 s, shows **Zuletzt aktualisiert**, and offers **Aktualisieren**. It offers no mutating actions; review links lead to the order pages.
 
 ## Order management screens
 
@@ -189,6 +201,9 @@ When adding asynchronous flows, prevent competing actions during submission or e
 | `completed` | Abgeschlossen | `#9eb5a1` |
 | `online` | Online | `#9eb5a1` |
 | `offline` | Offline | `#939c95` |
+| `sending` | Wird gesendet | `#92afbc` |
+| `succeeded` | Zugestellt | `#9eb5a1` |
+| `cancelled` | Abgebrochen | `#939c95` |
 
 Use a small static 6 px dot beside a 12 px readable label. Color supplements text; it must never be the only indicator. Unknown statuses display their supplied text with a neutral dot. Preserve the API values and use German labels only for presentation.
 

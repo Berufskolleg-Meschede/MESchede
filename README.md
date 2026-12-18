@@ -33,6 +33,7 @@ The frontend runs as a Next.js application. The backend provides the REST API, p
 - `/production-orders` and `/delivery-orders` — order lists, manual entry, details, and run review.
 - `/inventory` — live stock values read from the PLC.
 - `/analytics` — historical order runs.
+- `/integration` ("Vernetzung") — read-only ERP integration view: whether the MES can accept and start ERP orders (catalog, worker, PLC, dispatch lock), production orders received from the ERP (`ERP-FA-*`) with arrival, observed start/end and results, and outbound RabbitMQ and webhook status. The MES does not log ERP requests, so the latest ERP order arrival is the only indicator of the last ERP contact. [Spec](docs/specs/integration-debug-view.md).
 - `/settings` — OPC UA node names and polling interval.
 
 The root path `/` redirects to `/dashboard`.
