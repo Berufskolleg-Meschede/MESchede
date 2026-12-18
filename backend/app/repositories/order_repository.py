@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Engine, String, cast, func, or_, text
+from sqlalchemy import Engine, String, and_, case, cast, func, or_, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
@@ -255,15 +255,21 @@ class OrderRepository:
             ).where(MesOrderRecord.order_type == kind.value)
             total = session.exec(select(func.count()).select_from(base.subquery())).one()
             query = base
-            normalized = search.strip().casefold()
+            # Die Oberfläche zeigt numerische IDs als "#0002"; diese Form muss auffindbar sein.
+            normalized = search.strip().casefold().lstrip("#").strip()
             if normalized:
                 pattern = f"%{normalized}%"
+                displayed_order_id = case(
+                    (and_(MesOrderRecord.order_id.op("~")("^[0-9]+$"), func.length(MesOrderRecord.order_id) < 4),
+                     func.lpad(MesOrderRecord.order_id, 4, "0")),
+                    else_=func.lower(MesOrderRecord.order_id),
+                )
                 unit_match = select(ProductUnitRecord.id).where(
                     ProductUnitRecord.run_id == OrderRunRecord.id,
                     or_(func.lower(ProductUnitRecord.product_text).like(pattern),
                         cast(ProductUnitRecord.product_id, String).like(pattern)),
                 ).exists()
-                query = query.where(or_(func.lower(MesOrderRecord.order_id).like(pattern),
+                query = query.where(or_(displayed_order_id.like(pattern),
                                         cast(MesOrderRecord.plc_order_number, String).like(pattern), unit_match))
             if status is not None:
                 query = query.where(OrderRunRecord.phase.in_(phases[status]))
