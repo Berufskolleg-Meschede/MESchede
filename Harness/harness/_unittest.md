@@ -331,3 +331,14 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Prüft:** 404 ohne Speichern für unbekannte Artikel beim Anlegen und Ändern, unverändertes Anlegen für vorhandene Artikel, 409 mit Rollback bei doppeltem Bestand.
 - **Ausführung:** `DATABASE_URL=… python -m pytest tests/test_storage_api.py`: 4 bestanden; ohne die Korrektur schlagen 3 der 4 Tests fehl. Vollständige Backendregression: 151 bestanden, 69 übersprungen (PostgreSQL-Opt-in), 1 Bestandsfehler `test_storage_consumer.py::test_message_id_can_supply_missing_event_id`, der auf `main` identisch auftritt.
 - **Hinweis:** Die Tests nutzen eine Fake-Sitzung; der echte Fremdschlüssel wurde zusätzlich in der lokalen Produktionssimulation reproduziert.
+
+## B1 – Abgebrochener OPC-UA-Request als Verbindungsfehler
+
+- **Spec:** `../spec/B1 Auftragsworker überlebt OPC-UA-Abbruch während einer Anfrage.md`
+- **Akzeptanzkriterium:** AC-01 bis AC-07: Abbruch mitten in einer Anfrage ist ein Verbindungsfehler; der Worker überlebt und baut neu auf; echtes Taskcancel bleibt ein Cancel und wartet auf laufendes I/O.
+- **State:** Passed
+- **Testdatei:** `backend/tests/test_plc_order_gateway.py`, `backend/tests/test_plc_storage_gateway.py`, `backend/tests/test_worker_diagnostics.py`
+- **Test:** `test_request_cancelled_by_connection_loss_is_reported_as_connection_error` (AC-01), `test_read_interrupted_mid_request_raises_connection_error` im Auftragsgateway (AC-02) und im Lagergateway (AC-03), `test_worker_survives_opc_ua_request_interrupted_by_connection_loss` (AC-04, AC-05), `test_task_cancel_stays_cancel_when_inflight_request_is_interrupted` (AC-06), bestehend `test_cancel_waits_for_inflight_io_before_closing_gateway` (AC-07)
+- **Prüft:** Eine Operation wirft im Gateway-Executor `concurrent.futures.CancelledError` wie python-opcua beim Verbindungsabbruch. Geprüft werden Fehlerart beim Aufrufer, Workerstatus, Reconnect und fortgesetztes Polling sowie das Cancel beim gleichzeitigen Stoppen.
+- **Ausführung:** Am 2026-12-18 mit Python 3.13.7 im Backendverzeichnis: `python -m pytest -q --tb=short tests --order-test-db-url=postgresql+psycopg2://mes_test:mes_test@127.0.0.1:55430/mes_test` (mit gleichem `DATABASE_URL`, isolierter Wegwerf-Container `postgres:18.3-alpine3.23`): 213 bestanden, 13 fehlgeschlagen. Dieselben 13 Fehler treten auf unverändertem `main` (c8dc7e5) auf (208 bestanden), sie hängen nicht mit dem Bugfix zusammen. Ohne Fix scheitern AC-01 bis AC-04. AC-06 bestand vorher nur, weil der Fehler selbst als Cancel ankam.
+- **Hinweis:** Kein echter SPS- oder OPC-UA-Server-Abbruch. Kein Python-Linter im Projekt konfiguriert; `git diff --check` erfolgreich.

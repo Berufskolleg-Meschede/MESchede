@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+from concurrent.futures import CancelledError as RequestCancelled
 from unittest.mock import MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.clients.plc_order_gateway import PlcOrderGateway
 from app.domain.order_run import OrderType
 from app.routers import productionorders_router, deliveryorders_router
 from app.settings import OrderSettings
@@ -114,3 +116,56 @@ def test_stopped_worker_rejects_order_instead_of_silently_accepting(order_reposi
     response = TestClient(app).post(prefix + "/", json=order_payload().model_dump(mode="json"))
     assert response.status_code == 503
     assert order_repository.snapshot().orders == ()
+
+
+def test_worker_survives_opc_ua_request_interrupted_by_connection_loss(order_repository):
+    """Issue #100: ein mitten in einer Anfrage abgebrochener OPC-UA-Request beendet den Worker nicht."""
+    class InterruptedGateway(SimulatedGateway):
+        """Leitet den ersten Lesezugriff über die echte Executor-Grenze des PLC-Gateways."""
+
+        def __init__(self):
+            """Verwendet den echten Gateway-Executor ohne OPC-UA-Verbindung."""
+            super().__init__()
+            self.plc = PlcOrderGateway("unused-test-url")
+            self.interrupted = False
+            self.reconnects = 0
+
+        async def read(self, kind):
+            """Bricht die erste Anfrage so ab, wie python-opcua es beim Verbindungsverlust tut."""
+            if not self.interrupted:
+                self.interrupted = True
+                await self.plc._invoke(_raise_request_cancelled)
+            return await super().read(kind)
+
+        async def reconnect(self):
+            """Zählt den Neuaufbau nach dem gemeldeten Verbindungsfehler."""
+            self.reconnects += 1
+
+        async def close(self):
+            """Beendet auch den echten Gateway-Executor."""
+            await self.plc.close()
+            await super().close()
+
+    async def scenario():
+        """Beobachtet mehrere Pollzyklen nach dem Abbruch."""
+        gateway = InterruptedGateway()
+        host = OrderWorkerHost(order_repository, gateway, OrderSettings(poll_interval_s=0.01), FakeLeadership())
+        await host.start()
+        try:
+            for _ in range(200):
+                if gateway.reads >= 4:
+                    break
+                await asyncio.sleep(0.01)
+            assert host.running
+            assert host.phase != "failed"
+            assert gateway.interrupted and gateway.reconnects == 1
+            assert gateway.reads >= 4
+        finally:
+            await host.stop()
+
+    asyncio.run(scenario())
+
+
+def _raise_request_cancelled():
+    """Simuliert python-opcua, das eine offene Anfrage beim Verbindungsabbruch abbricht."""
+    raise RequestCancelled()
