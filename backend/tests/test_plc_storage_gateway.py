@@ -1,7 +1,7 @@
 """Konsistentes Lesen der vier SPS-Lagerknoten ohne Schreibzugriff."""
 
 import asyncio
-from unittest.mock import MagicMock
+from concurrent.futures import CancelledError as RequestCancelled
 
 import pytest
 
@@ -33,7 +33,7 @@ def _make_lager_tree(lager_gehaeuse="LagerGehaeuse", deckel_1="MagazinDeckel_1",
         _make_mock_node("StueckzahlPfefferSilber", value=5),
         _make_mock_node("StueckzahlPfefferSchwarz", value=6),
     ]
-    database = MagicMock()
+    database = _make_mock_node("DB_MES_Schnittstelle")
     database.get_children.return_value = [gehaeuse, deckel1, deckel2, produkte]
     return database
 
@@ -94,4 +94,12 @@ def test_missing_node_raises_key_error(gateway_tree):
     gateway_tree.database.get_children.return_value = []
 
     with pytest.raises(KeyError, match="LagerGehaeuse"):
+        asyncio.run(gateway_tree.read())
+
+
+def test_read_interrupted_mid_request_raises_connection_error(gateway_tree):
+    """Issue #100: ein abgebrochener OPC-UA-Request beim Lagerlesen ist ein Verbindungsfehler."""
+    gehaeuse = gateway_tree.database.get_children.return_value[0]
+    gehaeuse.get_children.return_value[0].get_value.side_effect = RequestCancelled()
+    with pytest.raises(ConnectionError):
         asyncio.run(gateway_tree.read())

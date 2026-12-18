@@ -1,4 +1,6 @@
 import asyncio
+from itertools import count
+from weakref import WeakValueDictionary
 from datetime import date, time, datetime, timezone
 from unittest.mock import MagicMock
 import pytest
@@ -9,23 +11,60 @@ from app.clients.opc_ua_client import OpcUaClient
 from app.models.mes_auftrag import MESAuftrag, AuftragKopf, AuftragInhalt, ProduktDaten
 
 
+_node_ids = count(1)
+_nodes = WeakValueDictionary()
+
+
 def _make_mock_node(browse_name: str, value=0, vtype=ua.VariantType.Byte):
     node = MagicMock()
-    bn = MagicMock()
-    bn.Name = browse_name
-    node.get_browse_name.return_value = bn
+    node.nodeid = ua.NodeId(next(_node_ids), 2)
+    _nodes[node.nodeid] = node
+    node.get_browse_name.return_value = ua.QualifiedName(browse_name, 2)
+    node.get_display_name.return_value = ua.LocalizedText(browse_name)
     dv = MagicMock()
     dv.Value.VariantType = vtype
     node.get_data_value.return_value = dv
     node.get_value.return_value = value
     node.set_data_value.side_effect = lambda data: setattr(node.get_value, "return_value", data.Value.Value)
     node.get_children.return_value = []
+    node.get_children_descriptions.side_effect = lambda: _references(*node.get_children.return_value)
     return node
 
 
 def _make_client() -> OpcUaClient:
-    client = OpcUaClient.__new__(OpcUaClient)
+    client = OpcUaClient("opc.tcp://127.0.0.1:4840")
     client.client = MagicMock()
+    client.client.get_node.side_effect = _nodes.__getitem__
+
+    def browse(params):
+        results = []
+        for description in params.NodesToBrowse:
+            node = _nodes[description.NodeId]
+            result = ua.BrowseResult()
+            result.References = node.get_children_descriptions()
+            results.append(result)
+        return results
+
+    def read(params):
+        values = []
+        for item in params.NodesToRead:
+            node = _nodes.get(item.NodeId)
+            if node is None:
+                values.append(ua.DataValue(ua.Variant(None), ua.StatusCode(ua.StatusCodes.BadNodeIdUnknown)))
+                continue
+            value = node.get_value()
+            variant_type = node.get_data_value.return_value.Value.VariantType
+            values.append(ua.DataValue(ua.Variant(value, variant_type)))
+        return values
+
+    def write(params):
+        for item in params.NodesToWrite:
+            _nodes[item.NodeId].set_data_value(item.Value)
+        return [ua.StatusCode() for _ in params.NodesToWrite]
+
+    client.client.uaclient.read.side_effect = read
+    client.client.uaclient.write.side_effect = write
+    client.client.uaclient.browse.side_effect = browse
     return client
 
 
@@ -36,6 +75,7 @@ def _discovery_node(name, identifier, namespace=2, display_name=None):
     node.nodeid = ua.NodeId(identifier, namespace)
     node.get_browse_name.return_value = ua.QualifiedName(name, namespace)
     node.get_display_name.return_value = ua.LocalizedText(display_name or name)
+    node.get_children_descriptions.side_effect = None
     node.get_children_descriptions.return_value = []
     return node
 
@@ -109,7 +149,7 @@ def test_get_child_found():
     client = _make_client()
     child_a = _make_mock_node("Alpha")
     child_b = _make_mock_node("Beta")
-    parent = MagicMock()
+    parent = _make_mock_node("parent")
     parent.get_children.return_value = [child_a, child_b]
 
     result = client._get_child(parent, "Beta")
@@ -118,7 +158,7 @@ def test_get_child_found():
 
 def test_get_child_missing_raises():
     client = _make_client()
-    parent = MagicMock()
+    parent = _make_mock_node("parent")
     parent.get_children.return_value = [_make_mock_node("Alpha")]
 
     with pytest.raises(KeyError, match="Missing.*Available children: 'Alpha'"):
@@ -130,7 +170,7 @@ def test_delivery_node_resolves_both_confirmed_plc_spellings(plc_name):
     client = _make_client()
     production = _make_mock_node("MESAuftragProduktion")
     delivery = _make_mock_node(plc_name)
-    db = MagicMock()
+    db = _make_mock_node("db")
     db.get_children.return_value = [production, delivery]
 
     assert client._get_child(db, "MESAuftragKommissionieren") is delivery
@@ -140,7 +180,7 @@ def test_exact_child_name_takes_precedence_over_alias():
     client = _make_client()
     alias = _make_mock_node("MESAuftragKommisionieren")
     exact = _make_mock_node("MESAuftragKommissionieren")
-    db = MagicMock()
+    db = _make_mock_node("db")
     db.get_children.return_value = [alias, exact]
 
     assert client._get_child(db, "MESAuftragKommissionieren") is exact
@@ -148,7 +188,7 @@ def test_exact_child_name_takes_precedence_over_alias():
 
 def test_missing_delivery_node_does_not_fall_back_to_production():
     client = _make_client()
-    db = MagicMock()
+    db = _make_mock_node("db")
     db.get_children.return_value = [_make_mock_node("MESAuftragProduktion")]
 
     with pytest.raises(KeyError, match="Available children: 'MESAuftragProduktion'"):
@@ -159,7 +199,7 @@ def test_missing_delivery_node_does_not_fall_back_to_production():
 
 def test_read_fields_returns_each_named_child_value():
     client = _make_client()
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [
         _make_mock_node("StueckzahlGesamt", value=10),
         _make_mock_node("StueckzahlRot", value=3),
@@ -170,11 +210,117 @@ def test_read_fields_returns_each_named_child_value():
     assert client.read_fields(root, ["StueckzahlGesamt", "StueckzahlRot"]) == {
         "StueckzahlGesamt": 10, "StueckzahlRot": 3,
     }
+    assert client.read_fields(root, ["StueckzahlSilber"]) == {"StueckzahlSilber": 4}
+    client.client.uaclient.browse.assert_called_once()
+    sizes = [len(args[0].NodesToRead) for args, _ in client.client.uaclient.read.call_args_list]
+    assert sizes == [2, 2, 1]
+
+
+def test_browse_caches_children_from_all_pages():
+    client = _make_client()
+    root = _make_mock_node("Root")
+    first, second = _make_mock_node("First"), _make_mock_node("Second")
+    page = ua.BrowseResult()
+    page.References = _references(first)
+    page.ContinuationPoint = b"next"
+    last = ua.BrowseResult()
+    last.References = _references(second)
+    client.client.uaclient.browse.side_effect = None
+    client.client.uaclient.browse.return_value = [page]
+    client.client.uaclient.browse_next.return_value = [last]
+
+    assert client._get_child(root, "Second") is second
+    assert client._get_child(root, "First") is first
+    client.client.uaclient.browse.assert_called_once()
+    client.client.uaclient.browse_next.assert_called_once()
+
+
+def test_server_limits_are_applied_independently_for_reads_and_writes():
+    client = _make_client()
+    root, header, _, _ = _make_order_tree(True)
+    read = client.client.uaclient.read.side_effect
+
+    def advertise_limits(params):
+        if params.NodesToRead[0].NodeId.NamespaceIndex == 0:
+            return [ua.DataValue(ua.Variant(limit, ua.VariantType.UInt32)) for limit in (3, 5)]
+        return read(params)
+
+    client.client.uaclient.read.side_effect = advertise_limits
+    client.write_order(root, _make_order(), 1)
+
+    reads = [args[0].NodesToRead for args, _ in client.client.uaclient.read.call_args_list]
+    writes = [args[0].NodesToWrite for args, _ in client.client.uaclient.write.call_args_list]
+    assert max(map(len, reads)) == 3
+    assert max(map(len, writes)) == 5
+    assert [item.NodeId for item in writes[-1]] == [header[-1].nodeid]
+    assert all(item.NodeId != header[-1].nodeid for chunk in writes[:-1] for item in chunk)
+
+
+def test_explicit_over_limit_rejection_shrinks_only_unprocessed_write_batch():
+    client = _make_client()
+    root, header, _, _ = _make_order_tree(True)
+    write = client.client.uaclient.write.side_effect
+    written = []
+
+    def enforce_limit(params):
+        if len(params.NodesToWrite) > 3:
+            raise ua.uaerrors.BadTooManyOperations()
+        written.extend(item.NodeId for item in params.NodesToWrite)
+        return write(params)
+
+    client.client.uaclient.write.side_effect = enforce_limit
+    client.write_order(root, _make_order(), 1)
+
+    assert len(written) == len(set(written))
+    assert written[-1] == header[-1].nodeid
+
+
+@pytest.mark.parametrize("failure", ["node_status", "short_response", "timeout", "async_status"])
+def test_unconfirmed_data_write_is_never_retried_or_followed_by_start(failure):
+    client = _make_client()
+    root, header, _, _ = _make_order_tree(True)
+    write = client.client.uaclient.write.side_effect
+
+    def write_with_failed_reply(params):
+        statuses = write(params)
+        if failure == "timeout":
+            raise TimeoutError()
+        if failure == "short_response":
+            return statuses[:-1]
+        code = ua.StatusCodes.BadNotWritable if failure == "node_status" else ua.StatusCodes.GoodCompletesAsynchronously
+        statuses[-1] = ua.StatusCode(code)
+        return statuses
+
+    client.client.uaclient.write.side_effect = write_with_failed_reply
+    error = {
+        "node_status": ua.uaerrors.BadNotWritable,
+        "short_response": ValueError,
+        "timeout": TimeoutError,
+        "async_status": ValueError,
+    }[failure]
+    with pytest.raises(error):
+        client.write_order(root, _make_order(), 1)
+
+    client.client.uaclient.write.assert_called_once()
+    header[-1].set_data_value.assert_not_called()
+
+
+def test_read_batch_distinguishes_optional_bad_status_from_required_value():
+    client = _make_client()
+    client._limits = {"read": 100, "write": 100}
+    node = _make_mock_node("Status")
+    result = ua.DataValue(ua.Variant(7), ua.StatusCode(ua.StatusCodes.BadNotReadable))
+    client.client.uaclient.read.side_effect = None
+    client.client.uaclient.read.return_value = [result]
+
+    assert client.read_values([node], optional=True) == [None]
+    with pytest.raises(ua.uaerrors.BadNotReadable):
+        client.read_values([node])
 
 
 def test_read_fields_raises_on_missing_field():
     client = _make_client()
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [_make_mock_node("StueckzahlGesamt", value=10)]
 
     with pytest.raises(KeyError, match="StueckzahlRot"):
@@ -189,7 +335,7 @@ def test_read_auftragssteuerung_returns_mes_command():
     hmi = _make_mock_node("Auftragssteuerung_HMI", value=4)
     kopf = _make_mock_node("Kopf")
     kopf.get_children.return_value = [hmi, steuerung]
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [kopf]
 
     assert client.read_auftragssteuerung(root) == 1
@@ -206,7 +352,7 @@ def test_read_status_mes_reads_feedback(name):
         _make_mock_node("StatusHMI", value=0),
         _make_mock_node(name, value=5),
     ]
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [feedback]
 
     assert client.read_status_mes(root, status_node=name) == 5
@@ -216,7 +362,7 @@ def test_missing_mes_feedback_is_an_error():
     client = _make_client()
     feedback = _make_mock_node("Feedback")
     feedback.get_children.return_value = [_make_mock_node("StatusHMI", value=5)]
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [feedback]
 
     with pytest.raises(KeyError, match="StatusMES"):
@@ -230,7 +376,7 @@ def test_read_auftragssteuerung_resolves_renamed_structural_nodes():
     steuerung = _make_mock_node("Steuerung_MES_Custom", value=1)
     kopf = _make_mock_node("Header")
     kopf.get_children.return_value = [steuerung]
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [kopf]
 
     assert client.read_auftragssteuerung(
@@ -243,7 +389,7 @@ def test_write_auftragssteuerung_resolves_renamed_structural_nodes():
     steuerung = _make_mock_node("Steuerung_MES_Custom", vtype=ua.VariantType.Byte)
     kopf = _make_mock_node("Header")
     kopf.get_children.return_value = [steuerung]
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [kopf]
 
     client.write_auftragssteuerung(root, 0, kopf_node="Header", auftragssteuerung_node="Steuerung_MES_Custom")
@@ -255,7 +401,7 @@ def test_write_auftragssteuerung_resolves_renamed_structural_nodes():
 def test_get_product_queue_item_resolves_a_custom_pattern():
     client = _make_client()
     item = _make_mock_node("Slot[0]")
-    inhalt = MagicMock()
+    inhalt = _make_mock_node("inhalt")
     inhalt.get_children.return_value = [item]
 
     assert client._get_product_queue_item(inhalt, 0, pattern="Slot[{index}]") is item
@@ -306,7 +452,7 @@ def _make_order_tree(nested_queue: bool, slots: int = 2, numeric_indices: bool =
     kopf.get_children.return_value = kopf_children
     inhalt = _make_mock_node("Inhalt")
     inhalt.get_children.return_value = inhalt_children
-    root = MagicMock()
+    root = _make_mock_node("root")
     root.get_children.return_value = [kopf, inhalt]
     return root, kopf_children, inhalt_children, products
 

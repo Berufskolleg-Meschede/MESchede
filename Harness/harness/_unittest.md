@@ -341,3 +341,25 @@ Für jeden durch eine Spec entstehenden oder geänderten Test wird dieser Block 
 - **Tests:** `test_webhook_api_admission_filtering_and_dashboard_status`, `test_rollback_and_review_transitions`, `test_claim_expiry_retry_and_deactivation`, `test_retry_limit_preserves_the_order`, `test_sender_uses_standard_signature_and_never_follows_redirects`, `test_sender_retries_on_timeout`, `test_configuration_validates_fixed_https_targets`, `test_app_lifecycle_sends_order_events` und die Migrationstests.
 - **Prüft:** Registrierung ohne Token, Ereignisfilter, transaktionale Erzeugung, Rollback, Statusübergänge für beide Auftragsarten, Reservierung mit konkurrierenden Workern, begrenzte Wiederholung, Deaktivierung, Signatur, HTTPS-Konfiguration und Hintergrundtask.
 - **Ausführung:** `python -m pytest -q --tb=short` im Backendverzeichnis nach dem Rebase auf `main` (`0c5bf0f`). 255 Tests bestanden gegen isoliertes PostgreSQL und RabbitMQ. Der HTTP-Empfänger war simuliert.
+
+## I93 – OPC-UA-Blockzugriffe und Schreibreihenfolge
+
+- **Spec:** [Blockweises Lesen und Schreiben](../../docs/specs/issue-93-opc-ua-block-access.md)
+- **Akzeptanzkriterien:** AC-01 bis AC-07
+- **State:** Passed
+- **Testdateien:** `backend/tests/test_opc_ua_client.py`, `backend/tests/test_plc_order_gateway.py`, `backend/tests/test_plc_storage_gateway.py`, `backend/tests/test_order_input.py`
+- **Neue Tests:** `test_browse_caches_children_from_all_pages`, `test_server_limits_are_applied_independently_for_reads_and_writes`, `test_explicit_over_limit_rejection_shrinks_only_unprocessed_write_batch`, `test_unconfirmed_data_write_is_never_retried_or_followed_by_start`, `test_read_batch_distinguishes_optional_bad_status_from_required_value`, `test_stale_node_is_resolved_again_for_reads_but_writes_are_not_repeated`.
+- **Prüft:** Wiederverwendung des Browse-Ergebnisses, getrennte Serverlimits, verkleinerte Blöcke nach eindeutiger Ablehnung, Startausschluss bei unbestätigten Schreibzugriffen und erneute Auflösung bei rein lesenden Zugriffen.
+- **Ausführung:** `python3 -m pytest -q -rs --tb=short` im Backend mit isoliertem PostgreSQL und RabbitMQ. 252 bestanden.
+- **Anlagenabnahme:** AC-08 misst den Zeitgewinn am lokalen Server. Die Prüfung der Ziel-SPS steht aus.
+
+## B1 – Abgebrochener OPC-UA-Request als Verbindungsfehler
+
+- **Spec:** `../spec/B1 Auftragsworker überlebt OPC-UA-Abbruch während einer Anfrage.md`
+- **Akzeptanzkriterium:** AC-01 bis AC-07: Abbruch mitten in einer Anfrage ist ein Verbindungsfehler; der Worker überlebt und baut neu auf; echtes Taskcancel bleibt ein Cancel und wartet auf laufendes I/O.
+- **State:** Passed
+- **Testdatei:** `backend/tests/test_plc_order_gateway.py`, `backend/tests/test_plc_storage_gateway.py`, `backend/tests/test_worker_diagnostics.py`
+- **Test:** `test_request_cancelled_by_connection_loss_is_reported_as_connection_error` (AC-01), `test_read_interrupted_mid_request_raises_connection_error` im Auftragsgateway (AC-02) und im Lagergateway (AC-03), `test_worker_survives_opc_ua_request_interrupted_by_connection_loss` (AC-04, AC-05), `test_task_cancel_stays_cancel_when_inflight_request_is_interrupted` (AC-06), bestehend `test_cancel_waits_for_inflight_io_before_closing_gateway` (AC-07)
+- **Prüft:** Eine Operation wirft im Gateway-Executor `concurrent.futures.CancelledError` wie python-opcua beim Verbindungsabbruch. Geprüft werden Fehlerart beim Aufrufer, Workerstatus, Reconnect und fortgesetztes Polling sowie das Cancel beim gleichzeitigen Stoppen.
+- **Ausführung:** Am 2026-12-18 mit Python 3.13.7 im Backendverzeichnis: `python -m pytest -q --tb=short tests --order-test-db-url=postgresql+psycopg2://mes_test:mes_test@127.0.0.1:55430/mes_test` (mit gleichem `DATABASE_URL`, isolierter Wegwerf-Container `postgres:18.3-alpine3.23`): 213 bestanden, 13 fehlgeschlagen. Dieselben 13 Fehler treten auf unverändertem `main` (c8dc7e5) auf (208 bestanden), sie hängen nicht mit dem Bugfix zusammen. Ohne Fix scheitern AC-01 bis AC-04. AC-06 bestand vorher nur, weil der Fehler selbst als Cancel ankam.
+- **Hinweis:** Kein echter SPS- oder OPC-UA-Server-Abbruch. Kein Python-Linter im Projekt konfiguriert; `git diff --check` erfolgreich.
