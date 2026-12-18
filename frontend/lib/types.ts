@@ -45,12 +45,32 @@ export interface StorageItem {
   article?: Article
 }
 
+export interface StorageInboundStatus {
+  configured: boolean
+  connected: boolean
+  last_error: string | null
+  last_message_at: string | null
+  queue: string | null
+  dead_letter_queue: string | null
+  rejected_count: number
+  last_rejected_at: string | null
+}
+
+export interface StorageOutboundStatus {
+  pending_count: number | null
+  oldest_pending_at: string | null
+  last_published_at: string | null
+  last_error: string | null
+}
+
 export interface StorageStatus {
   configured: boolean
   connected: boolean
   last_error: string | null
   last_message_at: string | null
   stale_after_seconds: number
+  inbound: StorageInboundStatus
+  outbound: StorageOutboundStatus
 }
 
 export interface AnalyticsRun {

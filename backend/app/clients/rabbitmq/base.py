@@ -1,17 +1,29 @@
 from __future__ import annotations
+
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
+
 import pika
 from dotenv import load_dotenv
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(dotenv_path=_BACKEND_ROOT / ".env")
 
+DEFAULT_OUTBOUND_QUEUE = "storage"
+
+
+def outbound_queue_name() -> str:
+    """Name der ERP-seitigen Ausgangsqueue für Lagerbewegungen."""
+    return os.getenv("RABBITMQ_STORAGE_OUTBOUND_QUEUE") or DEFAULT_OUTBOUND_QUEUE
+
 
 class RabbitMQClient:
-    def __init__(self, queue_name: str = "storage", url: str | None = None) -> None:
-        self.queue_name = queue_name
+    """Veröffentlicht Nachrichten mit Publisher-Confirms über eine wiederverwendbare Verbindung."""
+
+    def __init__(self, queue_name: str | None = None, url: str | None = None) -> None:
+        self.queue_name = queue_name or outbound_queue_name()
         self.url = url or os.getenv("RABBITMQ_URL")
         if not self.url:
             raise RuntimeError("RABBITMQ_URL is not configured in .env")
@@ -35,20 +47,36 @@ class RabbitMQClient:
         product_id: int,
         quantity_delta: int,
         message_id: str | None = None,
+        occurred_at: datetime | None = None,
     ) -> None:
-        payload = {
+        """Veröffentlicht eine Lagerbewegung (Format v1) und wartet auf die Broker-Bestätigung.
+
+        Mit aktivierten Publisher-Confirms gibt pika ``None`` zurück und meldet eine
+        fehlende Bestätigung ausschließlich über ``NackError``/``UnroutableError``.
+        """
+        payload: dict = {
             "product_id": product_id,
             "quantity_delta": quantity_delta,
+            "event_type": "delta",
         }
+        if message_id is not None:
+            payload["event_id"] = message_id
+        if occurred_at is not None:
+            if occurred_at.tzinfo is None:
+                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+            payload["occurred_at"] = occurred_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         self._connect()
-        confirmed = self._channel.basic_publish(
+        self._channel.basic_publish(
             exchange="",
             routing_key=self.queue_name,
             body=json.dumps(payload),
-            properties=pika.BasicProperties(delivery_mode=2, message_id=message_id),
+            properties=pika.BasicProperties(
+                delivery_mode=2,
+                message_id=message_id,
+                content_type="application/json",
+            ),
+            mandatory=True,
         )
-        if not confirmed:
-            raise RuntimeError("RabbitMQ hat die Lagermengenänderung nicht bestätigt.")
 
     def close(self) -> None:
         """Close the connection explicitly."""
@@ -64,17 +92,3 @@ class RabbitMQClient:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
-
-def send_storage_message(
-    product_id: int,
-    quantity_delta: int,
-    message_id: str | None = None,
-) -> None:
-    """
-    Send a storage change event to RabbitMQ.
-
-    :param product_id: The article ID
-    :param quantity_delta: The quantity change (positive for adding, negative for removing)
-    """
-    with RabbitMQClient() as client:
-        client.publish_storage_message(product_id, quantity_delta, message_id)

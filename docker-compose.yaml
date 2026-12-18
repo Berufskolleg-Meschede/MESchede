@@ -12,18 +12,36 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  rabbitmq:
+    # Nur lokal: eigener Broker für Entwicklung und Tests (Benutzer mes / mes-dev).
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-mes.conf:ro
+      - ./deploy/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     environment:
       DATABASE_HOST_OVERRIDE: db
+      RABBITMQ_URL: amqp://mes:mes-dev@rabbitmq:5672/
+      RABBITMQ_STORAGE_INBOUND_QUEUE: storage.inbound
     env_file:
       - ./backend/.env
     volumes:
       - ./backend:/code
     depends_on:
       db:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 volumes:
   postgres_data:

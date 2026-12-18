@@ -7,8 +7,9 @@ import threading
 from datetime import datetime, timezone
 
 import pika
+from pika.exceptions import AMQPConnectionError, ChannelClosedByBroker
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.models.article import Article
 from app.models.storage import Storage, StorageEvent
@@ -24,6 +25,10 @@ _status = {
     "connected": False,
     "last_error": None,
     "last_message_at": None,
+    "queue": None,
+    "dead_letter_queue": None,
+    "rejected_count": 0,
+    "last_rejected_at": None,
 }
 
 
@@ -159,21 +164,88 @@ def _persist_event(event: dict, session_factory=None) -> bool:
         return True
 
 
-def _on_message(channel, method, properties, body: bytes) -> None:
-    """Validate and persist a delivered message before acknowledging it."""
+def dead_letter_queue_name(inbound_queue: str) -> str:
+    """Name der Dead-Letter-Queue; ohne Konfiguration ``<eingangsqueue>.dead-letter``."""
+    return os.getenv("RABBITMQ_STORAGE_DEAD_LETTER_QUEUE") or f"{inbound_queue}.dead-letter"
+
+
+def _reject(channel, method, properties, body: bytes, reason: str, dead_letter_channel, dead_letter_queue) -> None:
+    """Leitet eine nicht verarbeitbare Nachricht in die DLQ, bevor das Original bestätigt wird."""
+    if dead_letter_channel is not None and dead_letter_queue:
+        headers = dict(getattr(properties, "headers", None) or {})
+        headers["x-mes-reject-reason"] = reason[:500]
+        headers["x-mes-rejected-at"] = datetime.now(timezone.utc).isoformat()
+        headers["x-mes-source-queue"] = getattr(method, "routing_key", None) or ""
+        dead_letter_channel.basic_publish(
+            exchange="",
+            routing_key=dead_letter_queue,
+            body=body,
+            properties=pika.BasicProperties(
+                delivery_mode=2,
+                message_id=getattr(properties, "message_id", None),
+                content_type=getattr(properties, "content_type", None),
+                headers=headers,
+            ),
+            mandatory=True,
+        )
+        channel.basic_ack(delivery_tag=method.delivery_tag)
+    else:
+        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+    with _status_lock:
+        _status["rejected_count"] += 1
+        _status["last_rejected_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def _on_message(
+    channel,
+    method,
+    properties,
+    body: bytes,
+    dead_letter_channel=None,
+    dead_letter_queue: str | None = None,
+    session_factory=None,
+) -> None:
+    """Validate and persist a delivered message before acknowledging it.
+
+    Ungültige Nachrichten landen in der DLQ. Datenbankfehler werden weitergereicht, damit die
+    Nachricht unbestätigt bleibt und nach dem Wiederverbinden erneut zugestellt wird.
+    """
     try:
         event = _parse_event(body, properties.message_id)
-        _persist_event(event)
+        _persist_event(event, session_factory)
     except (ValueError, TypeError, json.JSONDecodeError) as error:
         logger.warning("RabbitMQ-Lagerereignis verworfen: %s", error)
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+        _reject(channel, method, properties, body, str(error), dead_letter_channel, dead_letter_queue)
         return
+    except SQLAlchemyError:
+        _set_status(last_error="Datenbank nicht verfügbar; die Nachricht wird erneut zugestellt.")
+        raise
 
     _set_status(last_message_at=datetime.now(timezone.utc).isoformat(), last_error=None)
     channel.basic_ack(delivery_tag=method.delivery_tag)
 
 
-def _consume_loop() -> None:
+def _describe_error(error: Exception, queue_name: str) -> str:
+    """Übersetzt Verbindungsfehler in eine für Betreiber verständliche Meldung."""
+    if isinstance(error, ChannelClosedByBroker) and error.reply_code == 404:
+        return f"Eingangsqueue '{queue_name}' existiert auf dem Broker nicht."
+    if isinstance(error, ChannelClosedByBroker) and error.reply_code == 403:
+        return f"Keine Berechtigung für Queue '{queue_name}' oder die Dead-Letter-Queue."
+    if isinstance(error, AMQPConnectionError):
+        return f"RabbitMQ nicht erreichbar ({type(error).__name__})."
+    if isinstance(error, SQLAlchemyError):
+        return "Datenbank nicht verfügbar; Nachrichten werden erneut zugestellt."
+    return f"Verbindung fehlgeschlagen ({type(error).__name__})."
+
+
+def _reset_status_for_tests() -> None:
+    _set_status(
+        configured=False, connected=False, last_error=None, last_message_at=None, queue=None,
+        dead_letter_queue=None, rejected_count=0, last_rejected_at=None,
+    )
+
+
+def _consume_loop(session_factory=None) -> None:
     """Reconnect to the configured inbound queue until application shutdown."""
     global _connection
     rabbitmq_url = os.getenv("RABBITMQ_URL")
@@ -186,18 +258,27 @@ def _consume_loop() -> None:
         )
         return
 
-    _set_status(configured=True)
+    dead_letter_queue = dead_letter_queue_name(queue_name)
+    _set_status(configured=True, queue=queue_name, dead_letter_queue=dead_letter_queue)
     while not _stop_event.is_set():
         try:
             _connection = pika.BlockingConnection(pika.URLParameters(rabbitmq_url))
+            dead_letter_channel = _connection.channel()
+            dead_letter_channel.queue_declare(queue=dead_letter_queue, durable=True)
+            dead_letter_channel.confirm_delivery()
             channel = _connection.channel()
             channel.queue_declare(queue=queue_name, passive=True)
             channel.basic_qos(prefetch_count=1)
-            channel.basic_consume(queue=queue_name, on_message_callback=_on_message)
+            channel.basic_consume(
+                queue=queue_name,
+                on_message_callback=lambda ch, method, props, body: _on_message(
+                    ch, method, props, body, dead_letter_channel, dead_letter_queue, session_factory,
+                ),
+            )
             _set_status(connected=True, last_error=None)
             channel.start_consuming()
         except Exception as error:
-            _set_status(connected=False, last_error=f"Verbindung fehlgeschlagen ({type(error).__name__}).")
+            _set_status(connected=False, last_error=_describe_error(error, queue_name))
             if not _stop_event.is_set():
                 logger.warning(
                     "RabbitMQ-Lagerconsumer getrennt (%s); erneuter Versuch folgt.",
@@ -211,7 +292,7 @@ def _consume_loop() -> None:
             _connection = None
 
 
-def start_storage_consumer() -> None:
+def start_storage_consumer(session_factory=None) -> None:
     """Start the inventory consumer when a distinct inbound queue is configured."""
     global _worker_thread
     if _worker_thread is not None and _worker_thread.is_alive():
@@ -219,6 +300,7 @@ def start_storage_consumer() -> None:
     _stop_event.clear()
     _worker_thread = threading.Thread(
         target=_consume_loop,
+        args=(session_factory,),
         name="storage-rabbitmq-consumer",
         daemon=True,
     )

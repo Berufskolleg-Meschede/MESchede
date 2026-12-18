@@ -149,7 +149,21 @@ The production Compose file routes traffic through Traefik and expects the requi
 
 ## RabbitMQ behavior
 
-RabbitMQ is an optional ERP integration. The inbound consumer stays disabled until `RABBITMQ_STORAGE_INBOUND_QUEUE` is configured to a dedicated queue; do not use `storage` for inbound messages. The order worker publishes one stock delta for each confirmed good product unit: `+1` for production and `-1` for delivery. It stores outbound events in PostgreSQL and marks them delivered only after broker confirmation. Consumers should deduplicate using the stable AMQP `message_id` because failed deliveries are retried.
+RabbitMQ is an optional ERP integration. The production broker is operated externally (Docker host, network `SmartFactory`); operator checklist: [docs/rabbitmq-betrieb.md](docs/rabbitmq-betrieb.md).
+
+- **Outbound (`RABBITMQ_STORAGE_OUTBOUND_QUEUE`, default `storage`):** The order worker publishes one stock delta for each confirmed good product unit: `+1` for production and `-1` for delivery. Events are stored in PostgreSQL (`storage_outbox_event`) in the same transaction as the result and marked delivered only after the broker confirms them. One connection is used per dispatch run; confirmed events are never re-sent after a partial failure. Delivery is at-least-once: consumers deduplicate on the stable AMQP `message_id`.
+
+  Message body (format v1, JSON, persistent):
+
+  ```json
+  {"event_id": "mes-order:<run_id>:<queue_index>", "event_type": "delta",
+   "product_id": 12, "quantity_delta": 1, "occurred_at": "2026-12-18T09:15:02.123Z"}
+  ```
+
+- **Inbound (`RABBITMQ_STORAGE_INBOUND_QUEUE`):** Disabled until set to a dedicated, already existing queue; never `storage`. Accepts `snapshot` and `delta` events and applies them idempotently by `event_id`. Invalid messages and unknown `product_id`s are moved to the dead-letter queue (`RABBITMQ_STORAGE_DEAD_LETTER_QUEUE`, default `<inbound>.dead-letter`) with the header `x-mes-reject-reason`. Database outages do not drop messages; they are redelivered.
+- **Health:** `GET /storage/status` reports `inbound` (connection, last error, rejected count) and `outbound` (pending count, oldest pending event, last publish, last error).
+- **Local broker:** `docker compose up` starts RabbitMQ (`amqp://mes:mes-dev@localhost:5672/`, management UI on port 15672) with the queues `storage`, `storage.inbound` and `storage.inbound.dead-letter`.
+- **Tests:** Broker integration tests are opt-in and never touch the production broker: set `TEST_RABBITMQ_URL` (and `TEST_ORDER_DATABASE_URL` for PostgreSQL) and run `python -m pytest tests/test_rabbitmq.py`. CI runs them in `.github/workflows/backend-tests.yml`.
 
 PLC result semantics must be confirmed before interpreting quantities as measured production quality. Unknown PLC product result codes are not verified measurements; review the configuration and PLC integration guide before enabling a result mapping.
 

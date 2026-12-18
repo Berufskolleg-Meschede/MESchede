@@ -1,5 +1,5 @@
 import json
-from datetime import timezone
+from datetime import datetime
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -84,4 +84,6 @@ def test_message_id_can_supply_missing_event_id():
     )
 
     assert event["event_id"] == "broker-event-1"
-    assert event["occurred_at"].tzinfo == timezone.utc
+    # Gespeichert wird naive UTC, passend zur Spalte Storage.updated_at.
+    assert event["occurred_at"].tzinfo is None
+    assert event["occurred_at"] == datetime(2026, 10, 13, 8, 0)

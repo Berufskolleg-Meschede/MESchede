@@ -41,7 +41,7 @@ def order_engine(isolated_postgres_engine):
     """Erzeugt nur die Auftragsdomäne im isolierten Schema."""
     engine = isolated_postgres_engine
     names = {"mes_order", "order_run", "product_unit", "run_review", "dispatch_state", "plc_source_state",
-             "plc_catalog_product", "plc_catalog_state"}
+             "plc_catalog_product", "plc_catalog_state", "storage_outbox_event"}
     tables = [table for table in SQLModel.metadata.sorted_tables if table.name in names]
     SQLModel.metadata.create_all(engine, tables=tables)
     return engine
@@ -74,3 +74,32 @@ def order_payload():
         })
 
     return create
+
+
+@pytest.fixture
+def isolated_rabbitmq():
+    """Stellt einen eigenen Test-Broker bereit; niemals den Produktivbroker verwenden.
+
+    Liefert (url, präfix). Alle Queues, deren Name mit dem Präfix beginnt, werden am Ende gelöscht.
+    """
+    url = os.getenv("TEST_RABBITMQ_URL")
+    if not url:
+        pytest.skip("RabbitMQ-Test benötigt TEST_RABBITMQ_URL; kein Zugriff auf den Produktivbroker.")
+    import pika
+
+    prefix = "mes-test-" + uuid4().hex[:12]
+    created: list[str] = []
+    yield url, prefix, created
+    connection = pika.BlockingConnection(pika.URLParameters(url))
+    try:
+        for name in [prefix, f"{prefix}.in", f"{prefix}.in.dead-letter", f"{prefix}.out", *created]:
+            channel = connection.channel()
+            try:
+                channel.queue_delete(queue=name)
+            except Exception:
+                pass
+            finally:
+                if channel.is_open:
+                    channel.close()
+    finally:
+        connection.close()
